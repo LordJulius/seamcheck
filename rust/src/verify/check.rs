@@ -76,15 +76,14 @@ fn mentioned(texts: &[String], id: &str) -> bool {
 }
 
 fn changed(root: &Path, staged: bool, since: Option<&str>) -> Option<Vec<String>> {
-    let out = if staged {
-        crate::gate::git(root, &["diff", "--cached", "--name-only"])?
-    } else {
-        let r = since?;
-        let mut o = crate::gate::git(root, &["diff", "--name-only", r])?;
-        o.push_str(&crate::gate::git(root, &["ls-files", "--others", "--exclude-standard"]).unwrap_or_default());
-        o
-    };
-    Some(out.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+    // -z and --relative: whole names, relative to the project root (a project in a subfolder of the work tree)
+    if staged {
+        return Some(crate::gate::z_list(&crate::gate::git(root, &["diff", "--cached", "--name-only", "-z", "--relative"])?));
+    }
+    let r = since?;
+    let mut files = crate::gate::z_list(&crate::gate::git(root, &["diff", "--name-only", "-z", "--relative", r])?);
+    files.extend(crate::gate::untracked(root));
+    Some(files)
 }
 
 pub fn main(root: &Path, staged: bool, since: Option<&str>) -> i32 {
