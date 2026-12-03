@@ -25,12 +25,13 @@ pub struct TestRow {
     pub reach: usize,
     pub reads_source: Vec<String>,
     pub runs: Vec<String>,
+    pub tautological: Vec<String>,
 }
 
 impl TestRow {
     pub fn json(&self) -> Value {
         json!({"id": self.id, "file": self.file, "line": self.line, "suite": self.suite, "reach": self.reach,
-               "reads_source": self.reads_source, "runs": self.runs})
+               "reads_source": self.reads_source, "runs": self.runs, "tautological": self.tautological})
     }
 }
 
@@ -107,6 +108,7 @@ pub fn test_audit(t: &Tidy, only: Option<&HashSet<String>>) -> Vec<TestRow> {
             } else {
                 configs.len()
             };
+            let tautological = tautological_asserts(&raw);
             TestRow {
                 id: tf.id.clone(),
                 file: tf.file.clone(),
@@ -115,6 +117,7 @@ pub fn test_audit(t: &Tidy, only: Option<&HashSet<String>>) -> Vec<TestRow> {
                 reach: reach_n,
                 reads_source: reads,
                 runs,
+                tautological,
             }
         })
         .collect()
@@ -144,6 +147,23 @@ fn repo_paths(t: &Tidy, test_file: &str, cands: Vec<&str>) -> BTreeSet<String> {
 
 fn spawn() -> &'static Rx {
     rx!(r"System\.cmd|System\.shell|Port\.open|:os\.cmd|\bsubprocess\.|\bexecFile(?:Sync)?\b|\bspawn(?:Sync)?\s*\(|ProcessBuilder|Runtime\.getRuntime\(\)\.exec|\bexecv?p?\(")
+}
+
+fn tautological_asserts(raw: &str) -> Vec<String> {
+    let re = rx!(
+        r"(?:\bassert\s+true\b|\brefute\s+(?:false|nil)\b|\bassert!\s*\(\s*true\s*\)|\bassertTrue\s*\(\s*true\s*\)|\bassertFalse\s*\(\s*false\s*\)|\bexpect\s*\(\s*true\s*\)\s*\.to(?:Be|Equal|StrictEqual)\s*\(\s*true\s*\)|\bexpect\s*\(\s*false\s*\)\s*\.to(?:Be|Equal|StrictEqual)\s*\(\s*false\s*\)|\bexpect\s*\(\s*true\s*\)\s*\.toBeTruthy\s*\(\s*\))"
+    );
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') || trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.contains("seamcheck: allow") {
+            continue;
+        }
+        for m in re.find_iter(line) {
+            found.insert(m.group0().trim().to_string());
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// Repo scripts a test runs as a subprocess (System.cmd("python3",

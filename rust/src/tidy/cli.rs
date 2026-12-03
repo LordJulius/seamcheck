@@ -122,7 +122,9 @@ pub fn gate(o: &Opts, root: &Path, t0: Instant) -> i32 {
         println!("  copy ({}): {}  ~  {}", pyfloat(d.similarity), d.a, d.b);
     }
     for x in &rep.tests {
-        let why = if x.reads_source.is_empty() {
+        let why = if !x.tautological.is_empty() {
+            format!("has tautological assertion ({})", x.tautological.join(", "))
+        } else if x.reads_source.is_empty() {
             "reaches no product code".to_string()
         } else {
             format!("reads {}", x.reads_source.join(", "))

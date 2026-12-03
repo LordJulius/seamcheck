@@ -461,3 +461,26 @@ fn exactness_cli_text_and_json() {
     let (_, out) = run(&["gate", "--format", "github"]);
     assert!(out.starts_with("::warning file=src/view.ts,title=seamcheck exactness::"), "{out}");
 }
+
+#[test]
+fn tautological_assertion_blocks_even_with_product_reach() {
+    let d = reach_repo();
+    write(
+        d.path(),
+        &[(
+            "test/car_tautology_test.exs",
+            "defmodule CarTautologyTest do\n  use ExUnit.Case\n\n  test \"calls car but asserts true\" do\n    Car.read(:ok)\n    assert true\n  end\nend\n",
+        )],
+    );
+    let rep = run(d.path());
+    assert_eq!(rep.tests.len(), 1);
+    assert_eq!(rep.tests[0].tautological, vec!["assert true"]);
+    write(
+        d.path(),
+        &[(
+            "test/car_tautology_test.exs",
+            "defmodule CarTautologyTest do\n  use ExUnit.Case\n\n  test \"calls car with real check\" do\n    assert Car.read(:ok) == :ok\n  end\nend\n",
+        )],
+    );
+    assert!(run(d.path()).tests.is_empty());
+}

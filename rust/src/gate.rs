@@ -321,6 +321,8 @@ pub fn gate(p: &mut Project, r: &str, staged: bool) -> Report {
 /// `extra`: the run's --config files (the exactness guard measures a
 /// commit under them); `book`: where its records live.
 pub fn gate_with(p: &mut Project, r: &str, staged: bool, extra: &[String], book: &crate::tidy::exactness::Book) -> Report {
+    let timing = std::env::var_os("SEAMCHECK_RS_TIMING").is_some();
+    let t_gate = std::time::Instant::now();
     // (the graph loads once, when something asks for it: the rules that walk it share it)
     let graph: std::cell::OnceCell<std::sync::Arc<crate::graph::Graph>> = std::cell::OnceCell::new();
     let lines = changed_lines(p, r, staged);
@@ -340,10 +342,14 @@ pub fn gate_with(p: &mut Project, r: &str, staged: bool, extra: &[String], book:
         .collect();
     let mut report = Report { changed_files: lines.keys().cloned().collect(), ..Default::default() };
     {
+        let t_ex = std::time::Instant::now();
         let pr: &Project = p;
         let g = || &**graph.get_or_init(|| pr.graph());
         let changed: BTreeSet<String> = lines.keys().cloned().collect();
         report.exactness = book.drops(pr, &g, r, &changed, extra);
+        if timing {
+            eprintln!("gate-phase {:>7} ms  exactness", t_ex.elapsed().as_millis());
+        }
     }
     if touched.is_empty() && manifest_changed.is_empty() && !rule_scoped(p, &lines) {
         return report;
@@ -351,11 +357,16 @@ pub fn gate_with(p: &mut Project, r: &str, staged: bool, extra: &[String], book:
     let all_rules: Vec<Rule> = p.config.rules().cloned().collect();
     let deps_ids: HashSet<String> =
         all_rules.iter().filter(|r| s(r, "kind") == Some("deps")).map(|r| crate::config::id(r).to_string()).collect();
-    let skip: Vec<String> = if manifest_changed.is_empty() { deps_ids.iter().cloned().collect() } else { vec![] };
     let mode: HashMap<String, String> = all_rules
         .iter()
         .map(|r| (crate::config::id(r).to_string(), r.get("gate").map(crate::config::py_str).unwrap_or_else(|| "all".into())))
         .collect();
+    let mut skip: Vec<String> = if manifest_changed.is_empty() { deps_ids.iter().cloned().collect() } else { vec![] };
+    for (rid, m) in &mode {
+        if m == "off" && !skip.contains(rid) {
+            skip.push(rid.clone());
+        }
+    }
     let changed: HashSet<String> = lines.keys().cloned().collect();
     p.gate_changed = Some(changed.clone());
     let owners: HashSet<String> = manifest_changed
@@ -379,7 +390,11 @@ pub fn gate_with(p: &mut Project, r: &str, staged: bool, extra: &[String], book:
         }
         f.severity == "error"
     };
+    let t_rules = std::time::Instant::now();
     let found = run_rules(p, None, Some(&skip));
+    if timing {
+        eprintln!("gate-phase {:>7} ms  run_rules", t_rules.elapsed().as_millis());
+    }
     report.rules = found
         .into_iter()
         .filter(|f| {
@@ -424,9 +439,20 @@ pub fn gate_with(p: &mut Project, r: &str, staged: bool, extra: &[String], book:
         }
     }
     let p: &Project = p;
+    let t_g = std::time::Instant::now();
     let g = graph.get_or_init(|| p.graph());
+    if timing {
+        eprintln!("gate-phase {:>7} ms  graph_init", t_g.elapsed().as_millis());
+    }
+    let t_gh = std::time::Instant::now();
     graph_half(p, g, &touched, &fresh, &mut report);
+    if timing {
+        eprintln!("gate-phase {:>7} ms  graph_half", t_gh.elapsed().as_millis());
+    }
     report.moved_refs = moved_refs(p, &moved_from, &changed);
+    if timing {
+        eprintln!("gate-phase {:>7} ms  gate_total", t_gate.elapsed().as_millis());
+    }
     report
 }
 
@@ -462,8 +488,12 @@ fn graph_half(p: &Project, g: &crate::graph::Graph, touched: &BTreeSet<String>, 
         let corpus = Corpus::new(p);
         report.unused = dead::unused(&t, &corpus).into_iter().filter(|r| new.contains(&r.id)).collect();
         report.test_only = dead::test_only(&t, &corpus).into_iter().filter(|r| new.contains(&r.id)).collect();
-        report.tests =
-            audit::test_audit(&t, Some(&new)).into_iter().filter(|r| r.reach == 0 || !r.reads_source.is_empty()).collect();
+        report.tests = audit::test_audit(&t, Some(&new))
+            .into_iter()
+            .filter(|r| r.reach == 0 || !r.reads_source.is_empty() || !r.tautological.is_empty())
+            .collect();
     }
-    report.dups = dups::dups(&t, 12, 0.45, Some(&hit)).into_iter().flat_map(|gr| gr.pairs).collect();
+    if !hit.is_empty() {
+        report.dups = dups::dups(&t, 12, 0.45, Some(&hit)).into_iter().flat_map(|gr| gr.pairs).collect();
+    }
 }

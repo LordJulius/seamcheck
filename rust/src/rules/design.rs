@@ -36,7 +36,7 @@ use rayon::prelude::*;
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::{need_str, scope_files, suppressed, Res, RuleErr};
+use super::{need_str, scope_files_gated, suppressed, Res, RuleErr};
 use crate::config::{id, list_or, s, severity, Rule};
 use crate::project::{Finding, Mode, Project};
 
@@ -64,10 +64,7 @@ pub fn design(p: &Project, r: &Rule) -> Res<Vec<Finding>> {
         }
         other => return Err(RuleErr::BadPattern(format!("design check {other:?} (colour, scale or font)"))),
     };
-    let mut files = scope_files(p, r);
-    if let Some(ch) = &p.gate_changed {
-        files.retain(|f| ch.contains(f));
-    }
+    let files = scope_files_gated(p, r);
     let per: Vec<Vec<Finding>> = files
         .par_iter()
         .map(|rel| {

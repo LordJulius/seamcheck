@@ -102,6 +102,39 @@ pub fn snippet(raw: &[String], line: usize) -> String {
     }
 }
 
+/// `scope_files` when running a full check; during `gate`, filters only the
+/// changed files directly so `repo = true` rules never walk the entire disk.
+pub fn scope_files_gated(p: &Project, r: &Rule) -> Vec<String> {
+    if let Some(ch) = &p.gate_changed {
+        let inn = list_or(r, "in", &["**/*"]);
+        let skip = list_or(r, "skip", &[]);
+        let gi = Globs::new(&inn);
+        let gs = Globs::new(&skip);
+        let repo = config::truthy(r.get("repo"));
+        let ex_globs = if repo {
+            let mut ex: Vec<String> = DEFAULT_EXCLUDE.iter().map(|s| s.to_string()).collect();
+            ex.extend(p.exclude());
+            Some(Globs::new(&ex))
+        } else {
+            None
+        };
+        let mut files: Vec<String> = ch
+            .iter()
+            .filter(|f| {
+                (repo || p.file_set.contains(f.as_str()))
+                    && p.path(f).is_file()
+                    && gi.any(f)
+                    && !gs.any(f)
+                    && ex_globs.as_ref().map_or(true, |eg| !eg.any(f))
+            })
+            .cloned()
+            .collect();
+        files.sort();
+        return files;
+    }
+    scope_files(p, r)
+}
+
 /// core._scope_files
 pub fn scope_files(p: &Project, r: &Rule) -> Vec<String> {
     let inn = list_or(r, "in", &["**/*"]);
@@ -276,10 +309,7 @@ pub fn run_one(p: &Project, r: &Rule) -> Vec<Finding> {
 fn forbid(p: &Project, r: &Rule) -> Res<Vec<Finding>> {
     let pat = compile(need_str(r, "pattern")?)?;
     let mode = Mode::parse(s(r, "text").unwrap_or("code"));
-    let mut files = scope_files(p, r);
-    if let Some(ch) = &p.gate_changed {
-        files.retain(|f| ch.contains(f));
-    }
+    let files = scope_files_gated(p, r);
     let allow = list_or(r, "allow", &[]);
     let rid = id(r);
     let sev = severity(r);
@@ -433,7 +463,7 @@ fn together(p: &Project, r: &Rule) -> Res<Vec<Finding>> {
     let funcs = str_list(r, "func");
     let rid = id(r);
     let sev = severity(r);
-    let files = scope_files(p, r);
+    let files = scope_files_gated(p, r);
     let per: Vec<Vec<Finding>> = files
         .par_iter()
         .map(|rel| {
@@ -660,17 +690,10 @@ fn lint(p: &Project, r: &Rule) -> Res<Vec<Finding>> {
         Some(_) => list_or(r, "in", &[]),
         None => def.default_in.iter().map(|s| s.to_string()).collect(),
     };
-    let pool: Vec<String> = if def.repo_wide || config::truthy(r.get("repo")) {
-        let mut ex: Vec<String> = DEFAULT_EXCLUDE.iter().map(|s| s.to_string()).collect();
-        ex.extend(p.exclude());
-        list_files(&p.root, &scope, &ex)
-    } else {
-        p.files.clone()
-    };
     let gi = Globs::new(&scope);
     let gs = Globs::new(&list_or(r, "skip", &[]));
-    let mut files: Vec<String> = pool.into_iter().filter(|f| gi.any(f) && !gs.any(f)).collect();
-    if let (Some(ch), true) = (&p.gate_changed, def.per_file) {
+    let repo = def.repo_wide || config::truthy(r.get("repo"));
+    let files: Vec<String> = if let (Some(ch), true) = (&p.gate_changed, def.per_file) {
         let mut sib: std::collections::HashSet<String> = std::collections::HashSet::new();
         for c in ch {
             if c.ends_with("package.json") {
@@ -684,8 +707,39 @@ fn lint(p: &Project, r: &Rule) -> Res<Vec<Finding>> {
                 sib.insert(format!("{stem}.path"));
             }
         }
-        files.retain(|f| ch.contains(f) || sib.contains(f));
-    }
+        let ex_globs = if repo {
+            let mut ex: Vec<String> = DEFAULT_EXCLUDE.iter().map(|s| s.to_string()).collect();
+            ex.extend(p.exclude());
+            Some(Globs::new(&ex))
+        } else {
+            None
+        };
+        let mut out: Vec<String> = ch
+            .iter()
+            .chain(sib.iter())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|f| {
+                (repo || p.file_set.contains(f.as_str()))
+                    && p.path(f).is_file()
+                    && gi.any(f)
+                    && !gs.any(f)
+                    && ex_globs.as_ref().map_or(true, |eg| !eg.any(f))
+            })
+            .cloned()
+            .collect();
+        out.sort();
+        out
+    } else {
+        let pool: Vec<String> = if repo {
+            let mut ex: Vec<String> = DEFAULT_EXCLUDE.iter().map(|s| s.to_string()).collect();
+            ex.extend(p.exclude());
+            list_files(&p.root, &scope, &ex)
+        } else {
+            p.files.clone()
+        };
+        pool.into_iter().filter(|f| gi.any(f) && !gs.any(f)).collect()
+    };
     let allow = list_or(r, "allow", &[]);
     let sev = severity(r);
     let per: Vec<Res<Vec<Finding>>> = files
