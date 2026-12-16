@@ -178,3 +178,92 @@ fn cargo_toml_array_before_name_and_rust_let_some_and_closure_typing() {
     let demo_es = g.edges.get("examples/demo.run").cloned().unwrap_or_default();
     assert!(demo_es.contains(&("src/astro.panel".to_string(), 3, true)), "use mycrate::Astro with authors=[...] before name must resolve exact: {demo_es:?}");
 }
+
+#[test]
+fn wave3_zustand_local_getstate_arrow_this_and_jsx() {
+    let (_d, g) = load(&[
+        (
+            "src/store.ts",
+            "import { create } from \"zustand\";\nexport const useStore = create((set) => ({\n  applyOp: (x: number) => x,\n}));\nconst getState = () => useStore.getState();\n",
+        ),
+        (
+            "src/other.ts",
+            "export const other = { get: (k: number) => k, map: (x: any) => x };\n",
+        ),
+        (
+            "src/board.ts",
+            "export class Helper {}\nexport class Board {\n  private spaces = new Map<number, string>();\n  build(xs: number[]) {\n    const by = (id: number) => this.spaces.get(id)!;\n    return xs.map(String).map((x) => by(Number(x)));\n  }\n}\n",
+        ),
+        (
+            "src/use.ts",
+            "import { useStore } from \"./store\";\nexport function go() {\n  useStore.getState().applyOp(1);\n}\n",
+        ),
+    ]);
+    let use_es = g.edges.get("src/use.go").cloned().unwrap_or_default();
+    assert!(use_es.contains(&("src/store.applyOp".to_string(), 3, true)), "zustand getState() with local const getState helper must still resolve exact: {use_es:?}");
+    let by_es = g.edges.get("src/board.by").cloned().unwrap_or_default();
+    assert!(!by_es.iter().any(|(t, _, _)| t.ends_with(".get")), "arrow fn inside Board must capture this.spaces (Map): {by_es:?}");
+    let build_es = g.edges.get("src/board.Board.build").cloned().unwrap_or_default();
+    assert!(!build_es.iter().any(|(t, _, _)| t.ends_with(".map")), "xs.map(String) must not guess other.map: {build_es:?}");
+}
+
+#[test]
+fn wave3_rust_multicrate_impl_cell_tuple_struct_and_channel() {
+    let (_d, g) = load(&[
+        ("crates/a/Cargo.toml", "[package]\nname = \"crate_a\"\nversion = \"0.1.0\"\n"),
+        (
+            "crates/a/src/app.rs",
+            "use std::cell::Cell;\nuse std::sync::mpsc;\npub struct Stats { pub frames: Cell<u64> }\npub struct Reply(pub mpsc::Sender<i32>);\nimpl Reply { pub fn send(&self, v: i32) { let _ = self.0.send(v); } }\npub struct App { pub stats: Stats }\nimpl App { pub fn toast(&self) {} }\npub fn with_app(f: impl FnOnce(&mut App) + 'static) {}\n",
+        ),
+        (
+            "crates/a/src/use_a.rs",
+            "use std::sync::mpsc;\nuse crate::app::{App, with_app};\npub fn run(a: &App) {\n    let _ = a.stats.frames.get();\n    with_app(move |app| app.toast());\n    let (tx, _rx) = mpsc::channel();\n    let _ = tx.send(1);\n}\n",
+        ),
+        ("crates/b/Cargo.toml", "[package]\nname = \"crate_b\"\nversion = \"0.1.0\"\n"),
+        (
+            "crates/b/src/app.rs",
+            "pub struct App;\nimpl App { pub fn toast(&self) {} pub fn get(&self) {} }\n",
+        ),
+    ]);
+    let run_es = g.edges.get("crates/a/src/use_a.run").cloned().unwrap_or_default();
+    assert!(!run_es.iter().any(|(t, _, _)| t.ends_with(".get")), "Cell<u64>.get() must not guess unrelated get(): {run_es:?}");
+    assert!(!run_es.iter().any(|(t, _, _)| t.ends_with(".send")), "mpsc::channel() tx.send() must not guess Reply.send: {run_es:?}");
+    assert!(run_es.contains(&("crates/a/src/app.toast".to_string(), 5, true)), "with_app(|app| app.toast()) must isolate crate_a::App from crate_b::App: {run_es:?}");
+    let rep_es = g.edges.get("crates/a/src/app.Reply.send").cloned().unwrap_or_default();
+    assert!(rep_es.is_empty(), "tuple struct self.0.send() on mpsc::Sender must stay external: {rep_es:?}");
+}
+
+#[test]
+fn wave3_java_kotlin_and_cpp_qt_json() {
+    let (_d, g) = load(&[
+        (
+            "java/Builder.java",
+            "package demo;\npublic class Builder {\n  public static <T> Builder builder() { return new Builder(); }\n  public void build() {}\n}\n",
+        ),
+        (
+            "java/Util.java",
+            "package demo;\npublic class Util {\n  public static Class<?> getComponentType(Class<?> c) { return c; }\n  public static boolean[] clone(final boolean[] array) { return array != null ? array.clone() : null; }\n  public static void test(boolean[] arr) {\n    arr.getClass().getComponentType();\n    Builder.<String>builder().build();\n  }\n}\n",
+        ),
+        ("kt/Call.kt", "package net\ninterface Call { fun enqueue() }\n"),
+        ("kt/Dns.kt", "package net\ninterface Dns { interface Call { fun enqueue() } }\n"),
+        (
+            "kt/Client.kt",
+            "package net\nclass Client {\n  fun newCall(): Call = TODO()\n  fun go(xs: List<Int>) {\n    newCall().enqueue()\n    val o = if (xs.isEmpty()) org.json.JSONObject() else org.json.JSONObject()\n    o.put(\"k\", 1)\n    org.json.JSONArray().put(1)\n    listOf(1, 2).filter { it > 0 }\n  }\n}\n",
+        ),
+        ("kt/Other.kt", "package other\nclass Store { fun put(k: String, v: Int) {} fun filter() {} }\n"),
+        (
+            "cpp/cache.cpp",
+            "class CacheItem { public: void toString() {} };\nvoid read(const QJsonObject &obj) { obj[\"k\"].toString(); }\n",
+        ),
+    ]);
+    let jt = g.edges.get("java/Util.test").cloned().unwrap_or_default();
+    assert!(!jt.iter().any(|(t, _, _)| t.ends_with(".getComponentType")), "arr.getClass().getComponentType() must stay external: {jt:?}");
+    assert!(jt.contains(&("java/Builder.builder".to_string(), 7, true)), "Builder.<String>builder() must resolve exact: {jt:?}");
+    let jc = g.edges.get("java/Util.clone").cloned().unwrap_or_default();
+    assert!(jc.is_empty(), "boolean[] array.clone() must stay external: {jc:?}");
+    let kt = g.edges.get("kt/Client.go").cloned().unwrap_or_default();
+    assert!(kt.contains(&("kt/Call.enqueue".to_string(), 5, true)), "top-level net.Call must shadow unimported nested Dns.Call: {kt:?}");
+    assert!(!kt.iter().any(|(t, _, _)| t.ends_with(".put") || t.ends_with(".filter")), "Kotlin JSONObject if/else, org.json.JSONArray, listOf().filter must stay external: {kt:?}");
+    let cp = g.edges.get("cpp/cache.read").cloned().unwrap_or_default();
+    assert!(cp.is_empty(), "QJsonObject[\"k\"].toString() must not guess CacheItem.toString: {cp:?}");
+}

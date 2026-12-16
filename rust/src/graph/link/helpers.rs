@@ -68,6 +68,7 @@ pub(super) const KT_STD_METHODS: &[&str] = &[
     "drop", "sortedBy", "sortedByDescending", "distinct", "distinctBy", "groupBy", "associateBy", "toList", "toSet",
     "toMutableList", "toMap", "containsKey", "getOrNull", "getOrDefault", "onSuccess", "onFailure", "getOrThrow",
     "getOrElse", "ifBlank", "ifEmpty", "let", "also", "apply", "run",
+    "orEmpty", "isNullOrEmpty", "isNullOrBlank", "toIntOrNull", "toDoubleOrNull", "toLongOrNull", "toFloatOrNull",
 ];
 
 pub(super) const JS_CANVAS_METHODS: &[&str] = &[

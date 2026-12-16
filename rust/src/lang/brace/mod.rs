@@ -1095,7 +1095,21 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                     got(&mut fields, m.s(1), m.s(2).to_string());
                 }
             }
-        } else if tk == "rust" && !inside[i] && (home != 0 || line_class.contains_key(&i)) {
+        } else if tk == "rust" && !inside[i] {
+            if let Some(tm) = re!(r"^\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+([A-Z]\w*)(?:<[^()]*>)?\s*\(([^()]+)\)\s*;").match_start(ln) {
+                // Rust tuple struct (`struct Reply(pub mpsc::Sender<Value>);`): fields `0`, `1`, ...
+                let sub = format!("{}.{}", p.all[0].name, tm.s(1));
+                let target_mod = if p.all.contains_key(&sub) { sub } else { hname.clone() };
+                for (ti, part) in split_top(tm.s(2), ',').iter().enumerate() {
+                    let part = re!(r"^\s*(?:pub(?:\([^)]*\))?\s+)?").sub("", part.trim());
+                    let t = type_name(&part);
+                    if !t.is_empty() {
+                        let v = if rs_wrapped(&part) { format!("opt:{t}") } else { t };
+                        add(fields.entry(target_mod.clone()).or_default().entry(ti.to_string()).or_default(), v);
+                    }
+                }
+            }
+            if home != 0 || line_class.contains_key(&i) {
             if let Some(im) = re!(r"^\s*type\s+Item\s*=\s*([^;]+);").match_start(ln) {
                 let t = type_name(im.s(1));
                 if !t.is_empty() {
@@ -1117,6 +1131,7 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                     let v = if rs_wrapped(m.s(2)) { format!("opt:{t}") } else { t };
                     got(&mut fields, m.s(1), v);
                 }
+            }
             }
         } else if cpp && !inside[i] {
             if let Some(qm) = re!(r"^\s*Q_PROPERTY\(\s*(?:const\s+)?((?:[\w:]+)(?:<[^()]*?>)?)\s*[\*&]?\s*([A-Za-z_]\w*)\s+(?:READ|MEMBER|BINDABLE)\b").match_start(ln) {
@@ -1273,6 +1288,16 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
             f.ns = path.join("::");
         }
         if fam == "js" {
+            if home == 0 && !is_test && lines[a_].contains("=>") {
+                let enc = p.enclosing(npos);
+                if !enc.is_empty() {
+                    let cm = p.class_module(&enc);
+                    if cm != 0 {
+                        // A local arrow function inside a class method lexically captures `this`
+                        f.bound.insert("this".into(), format!("mod:{}", p.all[cm].name));
+                    }
+                }
+            }
             pack_params(&mut f);
             // `new ReadableStream({ start(controller) {...} })`: an options object's method
             let ob = rfind_before(code, "{", npos);

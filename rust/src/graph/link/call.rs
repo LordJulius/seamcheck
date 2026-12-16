@@ -233,6 +233,9 @@ impl<'a> Resolver<'a> {
                 if !exts.is_empty() && f.file.ends_with(".swift") {
                     exts.retain(|h| self.swift_labels_match(md, c, h));
                 }
+                if ends(&f.file, &[".kt", ".kts"]) {
+                    exts.retain(|h| h.file == f.file || !h.code.trim_start().starts_with("private "));
+                }
                 let own: Vec<&Func> = exts.iter().copied().filter(|h| h.file == f.file).collect();
                 if own.len() == 1 {
                     exts = own;
@@ -716,13 +719,31 @@ impl<'a> Resolver<'a> {
             && c.line > 0
             && c.line <= md.raw.len()
             && rxd(&format!(
-                r"\.{}\s*\(\s*(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)",
+                r"\.{}\s*\(\s*(?:(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)|(?:String|Number|Boolean)\s*\))",
                 esc(&c.name)
             ))
             .search(&md.raw[c.line - 1])
             .is_some()
         {
-            // `xs.map((x) => ...)` / `rows.find(r => ...)`: Array.prototype HOF with callback argument
+            // `xs.map((x) => ...)` / `xs.map(String)` / `xs.filter(Boolean)`: Array.prototype HOF
+            return nothing();
+        }
+        if targets.is_empty()
+            && !q.is_empty()
+            && ends(&f.file, &[".kt", ".kts"])
+            && matches!(
+                c.name.as_str(),
+                "count" | "filter" | "map" | "any" | "all" | "none" | "forEach" | "first" | "firstOrNull"
+                    | "last" | "lastOrNull" | "find" | "sortedBy" | "sortedByDescending" | "groupBy" | "associateBy"
+                    | "flatMap" | "mapNotNull" | "partition" | "sumOf"
+            )
+            && c.line > 0
+            && c.line <= md.raw.len()
+            && rxd(&format!(r"\.{}\s*\{{", esc(&c.name)))
+                .search(&md.raw[c.line - 1])
+                .is_some()
+        {
+            // Kotlin stdlib collection HOF with trailing lambda: `items.count { ... }`, `xs.filter { ... }`
             return nothing();
         }
         if targets.is_empty()
@@ -1018,16 +1039,47 @@ impl<'a> Resolver<'a> {
             }
         }
         if targets.is_empty() && !q.is_empty() && ends(&f.file, &[".kt", ".kts"]) {
-            if let Some((w, _)) = fm_.and_then(|fm| fm.imported.get(&c.name)) {
-                // Kotlin: caller explicitly imported an extension function by name (`import org.foo.util.text`)
-                let pk = w.strip_prefix("pkg:").unwrap_or(w);
-                let by_imp: Vec<&Func> = cands
-                    .iter()
-                    .copied()
-                    .filter(|h| !h.recv.is_empty() && (g.modules[&h.module].package == pk || h.module == *w))
-                    .collect();
-                if by_imp.len() == 1 {
-                    targets = vec![(by_imp[0], true)];
+            if let Some(fm) = fm_ {
+                // Kotlin compiler visibility for top-level extensions: only callable if in the same file,
+                // same package (non-private), explicitly imported by name, or wildcard-imported.
+                cands.retain(|h| {
+                    if h.recv.is_empty() || h.file == f.file {
+                        return true;
+                    }
+                    if h.code.trim_start().starts_with("private ") {
+                        return false;
+                    }
+                    let hpkg = &g.modules[&h.module].package;
+                    if !fm.package.is_empty() && hpkg == &fm.package {
+                        return true;
+                    }
+                    if let Some((w, _)) = fm.imported.get(&c.name) {
+                        let pk = w.strip_prefix("pkg:").unwrap_or(w);
+                        if hpkg == pk || h.module == *w {
+                            return true;
+                        }
+                    }
+                    fm.uses.iter().any(|u| {
+                        let pk = u.strip_prefix("pkg:").unwrap_or(u);
+                        hpkg == pk || h.module == *u
+                    })
+                });
+                if let Some((w, _)) = fm.imported.get(&c.name) {
+                    let pk = w.strip_prefix("pkg:").unwrap_or(w);
+                    let by_imp: Vec<&Func> = cands
+                        .iter()
+                        .copied()
+                        .filter(|h| !h.recv.is_empty() && (g.modules[&h.module].package == pk || h.module == *w))
+                        .collect();
+                    if by_imp.len() == 1 {
+                        targets = vec![(by_imp[0], true)];
+                    }
+                }
+                if targets.is_empty() && cands.len() == 1 && !cands[0].recv.is_empty() {
+                    let hpkg = &g.modules[&cands[0].module].package;
+                    if cands[0].file == f.file || (!fm.package.is_empty() && hpkg == &fm.package) {
+                        targets = vec![(cands[0], true)];
+                    }
                 }
             }
         }

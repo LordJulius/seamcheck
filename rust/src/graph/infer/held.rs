@@ -136,7 +136,7 @@ impl<'a> Types<'a> {
     /// What a JSX literal evaluates to: the result of the project's own JSX
     /// runtime (hono's `jsxDEV(): JSXNode`) when tsconfig's jsxImportSource
     /// names this package; else a library's element (React's).
-    fn jsx_element(&self) -> Option<Val> {
+    pub(super) fn jsx_element(&self) -> Option<Val> {
         if let Some(h) = &self.c.borrow().jsx {
             return h.clone();
         }

@@ -167,12 +167,21 @@ pub fn typed(tk: &str, text: &str) -> Vec<(String, String)> {
                     out.push((m.s(1).into(), m.s(2).into()));
                 }
                 let have: HashSet<String> = out.iter().map(|x| x.0.clone()).collect();
-                // `int sourceMember`, `string? name`: the language's own value types
-                for m in re!(r"(?m)(?:^|[(,])\s*(?:(?:const|final|this|out|ref|in|params|scoped|readonly)\s+)*(string|object|int|uint|long|ulong|short|ushort|byte|sbyte|bool|char|decimal|double|float)\??\s+([a-z_]\w*)\s*(?=[;=,)])")
+                // `int sourceMember`, `string? name`, `boolean[] array`, `Object[] items`: value & array types
+                for m in re!(r"(?m)(?:^|[(,])\s*(?:(?:const|final|this|out|ref|in|params|scoped|readonly)\s+)*(string|object|int|uint|long|ulong|short|ushort|byte|sbyte|bool|boolean|char|decimal|double|float)\??(\s*\[\s*\])*\s+([a-z_]\w*)\s*(?=[;=,)])")
                     .find_iter(text)
                 {
-                    if !have.contains(m.s(2)) {
-                        out.push((m.s(2).into(), m.s(1).into()));
+                    if !have.contains(m.s(3)) {
+                        let ty = if m.get(2).is_some_and(|s| !s.is_empty()) { "Array" } else { m.s(1) };
+                        out.push((m.s(3).into(), ty.into()));
+                    }
+                }
+                let have: HashSet<String> = out.iter().map(|x| x.0.clone()).collect();
+                for m in re!(r"(?m)(?:^|[(,])\s*(?:(?:const|final|this|out|ref|in|params|scoped|readonly)\s+)*[A-Z]\w*(?:<[^;=(){}]*>)?(?:\s*\[\s*\])+\s+([a-z_]\w*)\s*(?=[;=,)])")
+                    .find_iter(text)
+                {
+                    if !have.contains(m.s(1)) {
+                        out.push((m.s(1).into(), "Array".into()));
                     }
                 }
             }

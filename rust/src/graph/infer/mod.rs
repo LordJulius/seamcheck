@@ -171,6 +171,7 @@ pub(crate) struct Caches {
     rsext: Option<HashSet<String>>,
     esm: HashMap<String, bool>,
     godot: HashMap<String, String>,
+    rs_crate: HashMap<String, String>,
     expando: Option<std::rc::Rc<RefCell<Expando>>>,
     lam: HashMap<(String, String, String), Option<Val>>,
     elem: HashMap<(String, String, Vec<String>, usize), Option<Val>>,
@@ -537,6 +538,14 @@ impl<'a> Types<'a> {
                 .collect();
             if !got.is_empty() {
                 prim = got;
+                if k == 2 && !name.contains('.') && prim.len() > 1 && ends(&fm.file, &[".java", ".kt", ".kts"]) {
+                    // Java/Kotlin: in the same package, a top-level file-stemmed type (`okhttp3.Call`)
+                    // shadows an unimported nested type (`okhttp3.Dns.Call`).
+                    let top: Vec<String> = prim.iter().filter(|mn| g.modules[*mn].owner.is_empty()).cloned().collect();
+                    if !top.is_empty() {
+                        prim = top;
+                    }
+                }
                 broke = true;
                 break;
             }
@@ -567,7 +576,23 @@ impl<'a> Types<'a> {
         }
         let prims: HashSet<String> = prim.iter().map(|mn| self.primary(mn)).collect();
         let mut mods = prim.clone();
+        let rs_crates: HashSet<String> = if fm.file.ends_with(".rs") && prim.len() == 1 {
+            let mut cs: HashSet<String> = prim.iter().map(|mn| self.rs_crate(&g.modules[mn].file)).filter(|s| !s.is_empty()).collect();
+            let own_c = self.rs_crate(&md.file);
+            if !own_c.is_empty() {
+                cs.insert(own_c);
+            }
+            cs
+        } else {
+            HashSet::new()
+        };
         for mn in &exts {
+            if !rs_crates.is_empty() {
+                let ec = self.rs_crate(&g.modules[mn].file);
+                if !ec.is_empty() && !rs_crates.contains(&ec) {
+                    continue; // Rust: `impl Type` in an unrelated Cargo crate cannot apply to this crate's `Type`
+                }
+            }
             if !mods.contains(mn) {
                 mods.push(mn.clone());
             }
@@ -604,6 +629,27 @@ impl<'a> Types<'a> {
         }
         self.c.borrow_mut().godot.insert(d, up.clone());
         up
+    }
+
+    /// The Cargo crate directory a Rust file belongs to (nearest folder with a Cargo.toml).
+    pub fn rs_crate(&self, rel: &str) -> String {
+        let d = dirname(rel).to_string();
+        if let Some(h) = self.c.borrow().rs_crate.get(&d) {
+            return h.clone();
+        }
+        let mut up = d.clone();
+        while !up.is_empty() && !self.p.root.join(&up).join("Cargo.toml").exists() {
+            up = dirname(&up).to_string();
+        }
+        let got = if !up.is_empty() {
+            up
+        } else if self.p.root.join("Cargo.toml").exists() {
+            ".".to_string()
+        } else {
+            String::new()
+        };
+        self.c.borrow_mut().rs_crate.insert(d, got.clone());
+        got
     }
 
     /// A TS/JS file that is a module (imports or exports), not an ambient

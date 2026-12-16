@@ -167,6 +167,12 @@ pub fn receiver(code: &str, pos: usize, max_segs: usize, o: Opts) -> Vec<String>
     if i < pos && &c[i.saturating_sub(2)..i] == b"->" && matches!(c[pos - 1], b' ' | b'\t') {
         return Vec::new(); // `x == null -> knownNotNull(d)`: a Kotlin `when` / lambda arrow
     }
+    if i > 0 && c[i - 1] == b'>' {
+        let g = match_back(c, i, b'>', b'<');
+        if g > 0 && c[..g as usize].ends_with(b".") {
+            i = g as usize; // Java explicit type witness: `ReflectionDiffBuilder.<T>builder()`
+        }
+    }
     while segs.len() < max_segs {
         let mut op = "";
         for o_ in ["?.", "!.", "->", "::", "."] {
@@ -299,6 +305,8 @@ pub fn receiver(code: &str, pos: usize, max_segs: usize, o: Opts) -> Vec<String>
                     && rx(13, r#"[A-Za-z_$][\w$]*\s*\(|\?|=|\b(?:as|new|await)\b|['"`]"#).search(inner).is_none()
                 {
                     segs.push("<literal>".into()); // arithmetic gives a number
+                } else if inner.trim().starts_with('<') && inner.trim().ends_with('>') {
+                    segs.push("<jsx>".into()); // `(<div />).toString()`
                 } else {
                     segs.push("(...)".into());
                 }
@@ -811,6 +819,19 @@ pub fn type_name(text: &str) -> String {
                         cut = k;
                         break;
                     }
+                }
+                let raw_inner = g2[..cut].trim().trim_start_matches(['&', '*']).trim();
+                let raw_inner = rx(28, r"^'\w+\s+").sub("", raw_inner);
+                let raw_inner = raw_inner.trim_start_matches("mut ").trim();
+                if matches!(
+                    raw_inner,
+                    "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize"
+                        | "f32" | "f64" | "bool" | "char" | "str" | "()" | "int" | "long" | "short" | "byte" | "float"
+                        | "double" | "string" | "number" | "boolean" | "void" | "Unit"
+                ) {
+                    // `Cell<u64>`, `Option<usize>`, `Mutex<bool>`: wrapper of a concrete primitive -> keep wrapper type
+                    t = head;
+                    break;
                 }
                 t = g2[..cut].to_string();
                 continue;

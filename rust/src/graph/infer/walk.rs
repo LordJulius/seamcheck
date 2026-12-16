@@ -122,6 +122,22 @@ impl<'a> Types<'a> {
             Some(s) => Some(s),
             None => self.first(md, f, &chain[0], depth, self_mods),
         };
+        if cur.is_none()
+            && ends(&md.file, &[".kt", ".kts", ".java"])
+            && chain.len() >= 2
+            && !upper1(&chain[0])
+        {
+            // Fully-qualified external JVM class (`org.json.JSONArray().put(...)`, `java.lang.System.currentTimeMillis()`)
+            if let Some(j) = chain.iter().position(|s| upper1(s.trim_end_matches("()"))) {
+                if j > 0 && chain[..j].iter().all(|s| !s.ends_with("()") && !upper1(s)) {
+                    let pkg = chain[..j].join(".");
+                    let cls = chain[j].trim_end_matches("()");
+                    if !self.g.packages.contains_key(&pkg) && !self.by_type.contains_key(cls) {
+                        return Some(ext());
+                    }
+                }
+            }
+        }
         let mut before: Option<Val> = None; // the value the previous segment was read from
         for k in 1..chain.len() {
             let seg = chain[k].as_str();
@@ -167,6 +183,10 @@ impl<'a> Types<'a> {
                 cur = Some(ext()); // `el.getElementsByTagName('a')`: whatever el is, that finds DOM nodes
                 continue;
             }
+            if cur.is_none() && seg == "getClass()" && ends(&md.file, &[".java", ".kt", ".kts"]) {
+                cur = Some(ext()); // `x.getClass()` on any Java/Kotlin object or primitive array -> `java.lang.Class<?>`
+                continue;
+            }
             if cur.is_none()
                 && SWIFT_SEQ_OPS.contains(&seg)
                 && md.file.ends_with(".swift")
@@ -179,7 +199,16 @@ impl<'a> Types<'a> {
                 if cur.is_some() {
                     let from = chain.iter().position(|x| x == seg).unwrap_or(0);
                     let dom = ends(&md.file, JS_FILE_EXTS) && chain.iter().any(|s| DOM_QUERIES.contains(&s.as_str()));
-                    if chain[from..].iter().any(|s| s == "[]") && !dom {
+                    let qt_json = ends(&md.file, C_EXTS)
+                        && cur.as_ref().is_some_and(|v| {
+                            v.mods().iter().any(|t| {
+                                matches!(
+                                    t.as_str(),
+                                    "QJsonObject" | "QJsonArray" | "QJsonValue" | "QVariantMap" | "QVariantList" | "QStringList" | "QString"
+                                )
+                            })
+                        });
+                    if chain[from..].iter().any(|s| s == "[]") && !dom && !qt_json {
                         return None; // an element of a library collection (`shapes[0]`): could be a project object
                     }
                     if md.file.ends_with(".rs")
@@ -202,6 +231,9 @@ impl<'a> Types<'a> {
             if let Some(own_) = self.self_or_own(self_mods, md, f) {
                 return Some(Val::Inst(own_, true)); // `new this(first)` in a static method: an instance of the class
             }
+        }
+        if seg == "<jsx>" && ends(&fm.file, JS_EXTS) {
+            return self.jsx_element(); // `(<div />).toString()`: project's JSX runtime or external element
         }
         if matches!(seg, "this" | "self" | "$this" | "Self" | "static") {
             let own = self.self_or_own(self_mods, md, f);
@@ -348,6 +380,21 @@ impl<'a> Types<'a> {
             }
             if fm.external.contains(name) || (crate::model::is_py(&fm.file) && PY_BUILTIN_CALLS.contains(&name)) {
                 return Some(ext()); // (Python's `vars(x)`, `sorted(x)`: the language's own values)
+            }
+            if name == "getClass" && ends(&fm.file, &[".java", ".kt", ".kts"]) {
+                return Some(ext()); // `Object.getClass()` -> `java.lang.Class<?>`
+            }
+            if ends(&fm.file, &[".kt", ".kts"])
+                && matches!(
+                    name,
+                    "listOf" | "mutableListOf" | "setOf" | "mutableSetOf" | "mapOf" | "mutableMapOf"
+                        | "arrayOf" | "intArrayOf" | "longArrayOf" | "floatArrayOf" | "doubleArrayOf"
+                        | "byteArrayOf" | "charArrayOf" | "booleanArrayOf" | "emptyList" | "emptySet"
+                        | "emptyMap" | "buildList" | "buildSet" | "buildMap" | "buildString" | "linkedMapOf"
+                        | "hashMapOf" | "hashSetOf" | "linkedSetOf" | "arrayListOf" | "listOfNotNull"
+                )
+            {
+                return Some(ext()); // Kotlin stdlib collection builders
             }
             let own = self.own_class(md, f);
             if let Some(own) = &own {
@@ -689,9 +736,25 @@ impl<'a> Types<'a> {
         if seg == "getState()"
             && ends(&md.file, JS_EXTS)
             && matches!(cur, Val::Inst(..) | Val::Static(..))
-            && self.method(&mods, "getState", None).0.is_empty()
+            && (mods.iter().any(|mn| self.m(mn).bound.values().any(|v| v == "zustand:"))
+                || self.method(&mods, "getState", None).0.is_empty())
         {
             return Some(Val::Static(mods, exact)); // Zustand / Redux store.getState(): the store's state & actions
+        }
+        if seg == "getClass()"
+            && ends(&md.file, &[".java", ".kt", ".kts"])
+            && matches!(cur, Val::Inst(..) | Val::Static(..))
+            && self.method(&mods, "getClass", None).0.is_empty()
+        {
+            return Some(ext()); // `Object.getClass()` -> `java.lang.Class<?>`
+        }
+        if seg == "entries"
+            && ends(&md.file, &[".kt", ".kts"])
+            && matches!(cur, Val::Static(..))
+            && self.method(&mods, "entries", None).0.is_empty()
+            && self.field(&mods, "entries", depth).is_none()
+        {
+            return Some(ext()); // Kotlin 1.9+ `Enum.entries`: EnumEntries<E>
         }
         if seg.starts_with("new ") && seg.ends_with("()") {
             seg = &seg[4..]; // `new express.Router()`: the member, constructed

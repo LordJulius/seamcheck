@@ -14,7 +14,7 @@ use crate::lang::lambdas::split_top;
 use crate::pyre::{take_chars, Rx};
 
 fn rx(k: usize, pat: &'static str) -> &'static Rx {
-    static CELLS: [OnceLock<Rx>; 24] = [const { OnceLock::new() }; 24];
+    static CELLS: [OnceLock<Rx>; 28] = [const { OnceLock::new() }; 28];
     CELLS[k].get_or_init(|| Rx::lit(pat))
 }
 
@@ -140,6 +140,24 @@ pub fn assignments(tk: &str, text: &str, o: Opts) -> Vec<(String, String)> {
             if !ch.is_empty() {
                 ch.push("unwrap()".into());
                 out.push((name, format!("expr:{}", chain(&ch))));
+            }
+        }
+        // `let (tx, rx) = mpsc::channel();` / `oneshot::channel()` / `watch::channel(...)`:
+        // bind both ends to the channel constructor expression so std/external channels stay external
+        for m in rx(23, r"\blet\s*\(\s*(?:mut\s+)?([a-z_]\w*)\s*,\s*(?:mut\s+)?([a-z_]\w*)\s*\)\s*=(?!=)").find_iter(text) {
+            let ch = expression(text, m.end(), 40, o);
+            if ch.last().is_some_and(|s| matches!(s.as_str(), "channel()" | "sync_channel()" | "unbounded()" | "bounded()")) {
+                let expr = format!("expr:{}", chain(&ch));
+                out.push((m.s(1).to_string(), expr.clone()));
+                out.push((m.s(2).to_string(), expr));
+            }
+        }
+    }
+    if tk == "kotlin" {
+        // `val o = if (cond) JSONObject(x) else JSONObject()`: when both branches construct the same type
+        for m in rx(24, r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*=(?!=)\s*if\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\s*(?:[a-z_]\w*\.)*([A-Z]\w*)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)\s*else\s*(?:[a-z_]\w*\.)*([A-Z]\w*)\s*\(").find_iter(text) {
+            if m.s(2) == m.s(3) {
+                out.push((m.s(1).to_string(), format!("type:{}", m.s(2))));
             }
         }
     }
