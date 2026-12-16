@@ -245,6 +245,7 @@ fn lang_id(ext: &str) -> String {
         (".cc", "cpp"),
         (".cpp", "cpp"),
         (".cxx", "cpp"),
+        (".hh", "cpp"),
         (".cs", "csharp"),
         (".java", "java"),
         (".kt", "kotlin"),

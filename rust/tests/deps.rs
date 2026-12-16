@@ -210,3 +210,37 @@ fn report_lists_the_actionable_ones_per_manifest() {
     assert!(text.contains("  dead-only mox"), "{text}");
     assert!(deps::report(&found, false, Some("nope")).contains("no dependency named 'nope'"));
 }
+
+#[test]
+fn guessed_deps_downgraded_from_error_to_warn() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        &[
+            (
+                "app/build.gradle.kts",
+                "dependencies {\n  implementation(\"com.example.nevercached:ghost:1.0.0\")\n}\n",
+            ),
+            ("app/src/Main.kt", "package app\nfun main() {}\n"),
+            (
+                "mix.exs",
+                "defmodule P.MixProject do\n  defp deps do\n    [\n      {:gone, \"~> 1.0\"}\n    ]\n  end\nend\n",
+            ),
+            ("deps/gone/lib/gone.ex", "defmodule Gone do\nend\n"),
+            ("lib/p.ex", "defmodule P do\n  def ok, do: :ok\nend\n"),
+            (
+                "seamcheck.toml",
+                "[project]\nname = \"g\"\ninclude = [\"app/**\", \"lib/**\"]\n[[rule]]\nid = \"lean-deps\"\nkind = \"deps\"\nseverity = \"error\"\n",
+            ),
+        ],
+    );
+    let p = Project::load(d.path(), &[]);
+    let g = Graph::load(&p);
+    let r = p.config.rules().find(|r| seamcheck::config::id(r) == "lean-deps").unwrap();
+    let findings = deps::rule(&p, &g, r);
+    let gradle = findings.iter().find(|f| f.file == "app/build.gradle.kts").expect("gradle finding");
+    assert_eq!(gradle.severity, "warn", "guessed dep must not emit error: {gradle:?}");
+    assert!(gradle.snippet.contains("name guessed"), "{gradle:?}");
+    let mix = findings.iter().find(|f| f.file == "mix.exs").expect("mix finding");
+    assert_eq!(mix.severity, "error", "confirmed unused dep must remain error: {mix:?}");
+}

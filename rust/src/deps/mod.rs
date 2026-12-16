@@ -297,12 +297,8 @@ fn reader(base: &str) -> Option<Reader> {
     })
 }
 
-const ENGINE_CALLBACKS: &str = r"^(_ready|_process|_physics_process|_input|_unhandled_input|_gui_input|_draw|_init|_enter_tree|_exit_tree|_notification|_to_string|_get|_set|_on_\w+|handle_\w+|init|mount|render|main|__\w+__|setup|test_\w+|call|start_link|child_spec|terminate|code_change)$";
-
 /// The ids of functions nothing calls (core.dead).
 fn dead_ids(g: &Graph) -> HashSet<String> {
-    static CB: OnceLock<Rx> = OnceLock::new();
-    let cb = lit(&CB, ENGINE_CALLBACKS);
     let mut called: HashSet<&str> = HashSet::new();
     let mut refs: HashSet<&str> = HashSet::new();
     for fid in g.funcs.keys() {
@@ -319,7 +315,7 @@ fn dead_ids(g: &Graph) -> HashSet<String> {
             || f.kind == "test"
             || called.contains(f.id.as_str())
             || refs.contains(f.name.as_str())
-            || cb.is_match(&f.name)
+            || g.is_callback(f)
         {
             continue;
         }
@@ -570,7 +566,9 @@ pub fn rule(p: &Project, g: &Graph, r: &Rule) -> Vec<Finding> {
             Some(m) => m.to_string(),
             None => format!("{} dependency {}: {why}", d.eco, d.name),
         };
-        out.push(Finding::new(rid, s_or(r, "severity", "warn"), &d.manifest, d.line, "", msg).snip(if d.guessed {
+        let sev = s_or(r, "severity", "warn");
+        let sev = if d.guessed && sev == "error" { "warn" } else { sev };
+        out.push(Finding::new(rid, sev, &d.manifest, d.line, "", msg).snip(if d.guessed {
             "(name guessed: install deps for a sure answer)".into()
         } else {
             String::new()

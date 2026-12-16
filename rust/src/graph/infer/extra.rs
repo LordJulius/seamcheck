@@ -978,6 +978,19 @@ impl<'a> Types<'a> {
         {
             return done(Some(ext())); // `el.addEventListener('click', (e) => ...)`: a DOM event
         }
+        if !chain.is_empty()
+            && matches!(name.as_str(), "and_then" | "map" | "map_or" | "map_or_else" | "filter" | "inspect" | "is_some_and")
+            && pi == 0
+            && md.file.ends_with(".rs")
+        {
+            if let Some(got) = self.chain(md, f, &chain, depth + 1, None, None) {
+                match got {
+                    Val::Wrap(Some(inner)) => return done(Some(*inner)),
+                    Val::Ext(_) => return done(Some(ext())),
+                    _ => {}
+                }
+            }
+        }
         if !chain.is_empty() && matches!(name.as_str(), "let" | "also" | "takeIf" | "takeUnless") && pi == 0 && ends(&md.file, &[".kt", ".kts"]) {
             let got = self.chain(md, f, &chain, depth + 1, None, None);
             if let Some(g) = got {

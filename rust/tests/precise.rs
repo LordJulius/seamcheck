@@ -328,3 +328,18 @@ fn tsserver() {
         "shapes.Square.area",
     );
 }
+
+#[test]
+fn discovers_workspace_local_tsserver_and_clangd() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), &[("desktop/node_modules/typescript/lib/tsserver.js", "// stub\n")]);
+    let (cfg, _) = seamcheck::config::load(d.path(), &[]);
+    let (found, _) = precise::servers_for(&cfg, Some(d.path()));
+    if precise::which("node").is_some() {
+        let ts = found.get(".ts").expect("local tsserver discovered");
+        assert!(ts.iter().any(|a| a.ends_with("tsserver.js")), "{ts:?}");
+    }
+    if precise::which("clangd").is_some() {
+        assert!(found.contains_key(".cpp"), "{found:?}");
+    }
+}

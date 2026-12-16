@@ -41,6 +41,8 @@ struct Pats {
     pipe: Rx,
     capture: Rx,
     child: Rx,
+    dyn_call: Rx,
+    dyn_atom: Rx,
     ident: Rx,
 }
 
@@ -58,10 +60,12 @@ fn pats() -> &'static Pats {
         import: Rx::lit(r"^\s*import\s+([A-Z]\w*(?:\.[A-Z]\w*)*|__MODULE__)"),
         use_: Rx::lit(r"^\s*use\s+([A-Z]\w*(?:\.[A-Z]\w*)*|__MODULE__)(?:\s*,\s*:(\w+))?"),
         qcall: Rx::lit(r"\b([A-Z][\w.]*|__MODULE__)\.([a-z_]\w*[?!]?)\s*\("),
-        lcall: Rx::lit(r"(?<![.\w:&~])([a-z_]\w*[?!]?)\s*\("),
+        lcall: Rx::lit(r"(?<![.\w:~])([a-z_]\w*[?!]?)\s*\("),
         pipe: Rx::lit(r"\|>\s*(?:([A-Z][\w.]*|__MODULE__)\.)?([a-z_]\w*[?!]?)"),
         capture: Rx::lit(r"&(?:([A-Z][\w.]*|__MODULE__)\.)?([a-z_]\w*[?!]?)/\d"),
         child: Rx::lit(r"\bstart_supervised!?\(\s*\{?\s*([A-Z][\w.]*|__MODULE__)"),
+        dyn_call: Rx::lit(r"(?:(?<![:\w])[a-z_]\w*|\))\.([a-z_]\w*[?!]?)\s*\("),
+        dyn_atom: Rx::lit(r"\b(?:function_exported\?|apply)\s*\([^,\n]+,\s*:([a-z_]\w*[?!]?)\b"),
         ident: Rx::lit(r"[a-z_]\w*[?!]?"),
     })
 }
@@ -366,6 +370,16 @@ fn collect(f: &mut Func, m: &Module, lines: &[&str], a: usize, b: usize, strs: &
         }
         for c in p.child.find_iter(t) {
             f.calls.push(Call::new("start_link", &resolve_qual(c.s(1), m), ln));
+        }
+        for c in p.dyn_call.find_iter(t) {
+            // `module.on_back(socket)`: dynamic module dispatch (not a map lookup)
+            if !keyword(c.s(1)) {
+                f.refs.insert(c.s(1).to_string());
+            }
+        }
+        for c in p.dyn_atom.find_iter(t) {
+            // `function_exported?(mod, :handoff_focus, 1)` / `apply(mod, :fun, args)`
+            f.refs.insert(c.s(1).to_string());
         }
         for s in strs.get(&ln).map(|v| v.as_slice()).unwrap_or(&[]) {
             if p.ident.fullmatch(s).is_some() {

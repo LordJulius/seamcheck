@@ -27,6 +27,7 @@ pub struct Opts<'a> {
     pub limit: usize,
     pub ids: bool,
     pub apply: bool,
+    pub all: bool,
 }
 
 const FIX_FORBIDDEN: &str = "retire the old path instead of naming a second one";
@@ -195,7 +196,8 @@ fn rows_json(rows: &[dead::Row]) -> Value {
 pub fn main(o: &Opts, root: &Path, t0: Instant) -> i32 {
     let p = Project::load(root, o.config);
     let g = p.graph();
-    let t = Tidy::new(&p, &g);
+    let mut t = Tidy::new(&p, &g);
+    t.include_generated = o.all;
     let lim = o.limit;
     let json_out = o.format == "json";
     let only: Option<BTreeSet<String>> = o.since.map(|r| super::changed_files(&p, r));
@@ -252,14 +254,24 @@ pub fn main(o: &Opts, root: &Path, t0: Instant) -> i32 {
                 println!("split needs a file");
                 return 2;
             }
+            let mut missing = false;
             for rel in o.args {
-                let r = split::split(&t, rel);
+                let norm = rel.strip_prefix("./").unwrap_or(rel);
+                let r = split::split(&t, norm);
+                let unindexed = r.get("unindexed").and_then(|v| v.as_str());
+                if unindexed.is_some() {
+                    missing = true;
+                }
                 if json_out {
                     println!("{}", dumps(&r));
                     continue;
                 }
+                if let Some(why) = unindexed {
+                    println!("{norm}: not indexed ({why})");
+                    continue;
+                }
                 println!(
-                    "{rel}: {} functions, {} lines{}",
+                    "{norm}: {} functions, {} lines{}",
                     r["functions"],
                     r["lines"],
                     if r["knotted"].as_bool() == Some(true) {
@@ -285,7 +297,7 @@ pub fn main(o: &Opts, root: &Path, t0: Instant) -> i32 {
                     println!("  cluster {} fns / {} lines: {}", c["functions"], c["lines"], ex.join(", "));
                 }
             }
-            0
+            missing as i32
         }
         "hotspots" => {
             let rows = split::hotspots(&t, lim);
@@ -428,8 +440,10 @@ fn tidy_report(t: &Tidy, o: &Opts, only: Option<&BTreeSet<String>>, t0: Instant)
     }
     println!("tests:");
     println!("{}", tests_summary(&tests, lim).join("\n"));
+    let skipped = if t.include_generated { 0 } else { t.generated_count() };
+    let gen_note = if skipped > 0 { format!("; {skipped} generated files skipped, --all includes them") } else { String::new() };
     println!(
-        "(seamcheck tidy: {} ms; each list in full: seamcheck test-only | unused | dups | tests)",
+        "(seamcheck tidy: {} ms{gen_note}; each list in full: seamcheck test-only | unused | dups | tests)",
         t0.elapsed().as_millis()
     );
     0

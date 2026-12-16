@@ -132,6 +132,9 @@ fn fonts_outside_the_family_and_serifs() {
 fn generated_files_are_skipped() {
     let got = go("ui/G.kt", "// Generated from tokens. Do not edit.\nval a = Color(0xFF123456)\n");
     assert!(!got.contains_key("colour"));
+    // Hand-authored files whose docstring merely mentions "generated" are NOT skipped
+    let hand = go("ui/Hand.kt", "/** Reads data through the generated Api parser. */\nval a = Color(0xFF123456)\n");
+    assert!(hand.contains_key("colour"), "{hand:?}");
 }
 
 #[test]

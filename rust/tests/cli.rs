@@ -58,6 +58,10 @@ fn split_answers() {
     let o = Command::new(env!("CARGO_BIN_EXE_seamcheck")).args(["split", "src/app/view.py"]).current_dir(d.path()).output().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&o.stdout).starts_with("src/app/view.py: "));
+
+    let o = Command::new(env!("CARGO_BIN_EXE_seamcheck")).args(["split", "src/app/missing.py"]).current_dir(d.path()).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stdout).contains("not indexed (file not found)"));
 }
 
 #[test]

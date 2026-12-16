@@ -12,7 +12,7 @@ use crate::model::Func;
 use crate::pyre::Rx;
 
 fn rx(k: usize, pat: &'static str) -> &'static Rx {
-    static CELLS: [std::sync::OnceLock<Rx>; 2] = [const { std::sync::OnceLock::new() }; 2];
+    static CELLS: [std::sync::OnceLock<Rx>; 3] = [const { std::sync::OnceLock::new() }; 3];
     CELLS[k].get_or_init(|| Rx::lit(pat))
 }
 
@@ -172,6 +172,19 @@ impl Graph {
         dist
     }
 
+    /// Framework / behaviour callback: standard engine hook name, or `@impl` / `@Override`
+    /// right above the definition.
+    pub fn is_callback(&self, f: &Func) -> bool {
+        if engine_callback(&f.name) {
+            return true;
+        }
+        let Some(m) = self.modules.get(&f.module) else { return false };
+        let lo = f.start.saturating_sub(4);
+        let hi = f.start.saturating_sub(1);
+        let ann = rx(2, r"^\s*@(impl|Override)\b");
+        (lo..hi).any(|i| m.raw.get(i).is_some_and(|l| ann.match_start(l).is_some()))
+    }
+
     /// Functions nothing calls or references (core.dead), in id order.
     pub fn dead(&self) -> Vec<&Func> {
         let mut called: HashSet<&str> = HashSet::new();
@@ -188,7 +201,7 @@ impl Graph {
                     || f.kind == "test"
                     || called.contains(f.id.as_str())
                     || refs.contains(f.name.as_str())
-                    || engine_callback(&f.name))
+                    || self.is_callback(f))
             })
             .collect()
     }

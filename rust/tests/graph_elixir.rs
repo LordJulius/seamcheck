@@ -184,3 +184,50 @@ fn a_second_module_of_one_name_and_merged_clauses() {
     assert_eq!(edges(&g, "A.f"), [("A.g".to_string(), true)].into());
     assert_eq!(g.func("A.g").unwrap().kind, "private");
 }
+
+#[test]
+fn captures_interpolations_keyword_args_and_dynamic_dispatch() {
+    let (_d, _p, g) = load(&[(
+        "lib/mob.ex",
+        r##"
+        defmodule Mob.Screen do
+          def render(assigns, items, mod) do
+            _ = Enum.filter(items, &pullable?(&1, assigns))
+            _ = "Allow #{kind_name(assigns)}"
+            _ = :"home.market.#{market_slug(assigns)}"
+            _ = "#{if assigns, do: "on OS-V's screen", else: "off"}"
+            _ = [] |> Kernel.++([aa_line(assigns), wifi_line(assigns)])
+            _ = if function_exported?(mod, :handoff_focus, 1), do: apply(mod, :one_open, [assigns])
+            _ = mod.on_back(assigns)
+            _ = client().fetch_remote(assigns)
+            helper(assigns, masthead: masthead(assigns))
+          end
+
+          @impl Mob.App
+          def navigation(_platform), do: []
+          def handoff_focus(a), do: a
+          def one_open(a), do: a
+          def on_back(a), do: a
+          def fetch_remote(a), do: a
+          defp client, do: __MODULE__
+          defp helper(_a, opts), do: opts
+          defp pullable?(x, _a), do: x
+          defp kind_name(a), do: a
+          defp market_slug(a), do: a
+          defp aa_line(a), do: a
+          defp wifi_line(a), do: a
+          defp masthead(a), do: a
+          defp really_dead, do: :unused
+        end
+        "##,
+    )]);
+    let callees = exact_callees(&g, "Mob.Screen.render");
+    for name in ["pullable?", "kind_name", "market_slug", "aa_line", "wifi_line", "masthead", "helper"] {
+        assert!(callees.contains(&format!("Mob.Screen.{name}")), "missing exact edge to {name}: {callees:?}");
+    }
+    let dead_ids: Vec<&str> = g.dead().into_iter().map(|f| f.id.as_str()).collect();
+    for live in ["navigation", "handoff_focus", "one_open", "on_back", "fetch_remote", "pullable?", "kind_name", "market_slug", "aa_line", "wifi_line", "masthead"] {
+        assert!(!dead_ids.contains(&format!("Mob.Screen.{live}").as_str()), "{live} falsely flagged dead: {dead_ids:?}");
+    }
+    assert!(dead_ids.contains(&"Mob.Screen.really_dead"), "genuinely dead fn should still be flagged: {dead_ids:?}");
+}

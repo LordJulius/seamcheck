@@ -31,10 +31,51 @@ fn size(f: &Func) -> usize {
     f.end + 1 - f.start
 }
 
+/// Why `rel` is missing from the parsed graph, if it isn't indexed.
+pub fn unindexed_reason(t: &Tidy, rel: &str) -> Option<&'static str> {
+    if t.g.by_file.contains_key(rel) {
+        return None;
+    }
+    if !t.p.path(rel).exists() {
+        return Some("file not found");
+    }
+    if t.p.file_set.contains(rel) {
+        return if crate::project::has_adapter(rel) {
+            None
+        } else {
+            Some("no language parser for this file type")
+        };
+    }
+    let proj = t.p.config.table("project");
+    let include = crate::config::list_or(proj, "include", &["**/*"]);
+    let mut exclude = crate::walk::default_exclude(&include);
+    exclude.extend(crate::config::list_or(proj, "exclude", &[]));
+    if crate::glob::match_any(rel, &exclude) {
+        Some("excluded by [project] exclude in seamcheck.toml")
+    } else if !crate::glob::match_any(rel, &include) {
+        Some("not matched by [project] include in seamcheck.toml")
+    } else {
+        Some("not indexed by seamcheck.toml")
+    }
+}
+
 /// A big file's features (configured `domains`, else the leading words of
 /// function names) with line counts, and its call clusters once widely
 /// shared helpers are set aside. One giant cluster means the file is knotted.
 pub fn split(t: &Tidy, rel: &str) -> Value {
+    let rel = rel.strip_prefix("./").unwrap_or(rel);
+    if let Some(why) = unindexed_reason(t, rel) {
+        return json!({
+            "file": rel,
+            "functions": 0,
+            "lines": 0,
+            "unindexed": why,
+            "shared_helpers": [],
+            "features": [],
+            "clusters": [],
+            "knotted": false,
+        });
+    }
     let g = t.g;
     let fs: Vec<&Func> = g
         .by_file
@@ -137,7 +178,7 @@ pub fn hotspots(t: &Tidy, limit: usize) -> Vec<Hot> {
     let g = t.g;
     let mut per: IndexMap<&str, (HashSet<usize>, usize, HashSet<&str>)> = IndexMap::new();
     for f in t.funcs() {
-        if f.kind == "top" || t.is_test(&f.file) {
+        if f.kind == "top" || t.is_test(&f.file) || t.skip_generated(&f.file) {
             continue;
         }
         let p = per.entry(&f.file).or_default();

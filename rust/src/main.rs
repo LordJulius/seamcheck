@@ -120,6 +120,7 @@ fn parse(argv: Vec<String>) -> Args {
             "--since" => a.since = Some(val(&mut i)),
             "--errors-only" => a.errors_only = true,
             "--all" => a.all = true,
+            "--skip-generated" => a.all = false,
             "--ext" => a.ext = Some(val(&mut i)),
             "--level" => a.level = val(&mut i),
             "--via" => a.via = val(&mut i),
@@ -341,10 +342,10 @@ fn check(a: &Args, root: &Path, t0: Instant) -> i32 {
         }
         return failed as i32;
     }
-    let mut cur: Option<&str> = None;
+    let mut cur: Option<(&str, &str)> = None;
     for f in &findings {
-        if cur != Some(f.rule.as_str()) {
-            cur = Some(&f.rule);
+        if cur != Some((f.severity.as_str(), f.rule.as_str())) {
+            cur = Some((&f.severity, &f.rule));
             let why = w.get(&f.rule).map(|x| x.0.as_str()).unwrap_or("");
             println!("\n[{}] {}{}", f.severity, f.rule, if why.is_empty() { String::new() } else { format!("  - {why}") });
         }
@@ -379,6 +380,7 @@ fn tidy_opts(a: &Args) -> seamcheck::tidy::cli::Opts<'_> {
         limit: a.q.limit.max(0) as usize,
         ids: a.ids,
         apply: a.apply,
+        all: a.all,
     }
 }
 

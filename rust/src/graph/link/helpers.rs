@@ -55,6 +55,32 @@ pub(super) const RS_STD_METHODS: &[&str] = &[
     "min_by_key", "sorted", "is_some_and", "is_none_or", "inspect", "step_by", "cycle", "product", "partition",
     "as_deref_mut", "transpose", "zip_with", "char_indices", "lines", "split_whitespace", "trim_end", "trim_start",
     "to_lowercase", "to_uppercase", "to_ascii_lowercase", "repeat", "retain", "dedup", "truncate",
+    "find", "rfind", "next", "clamp", "round", "floor", "ceil", "abs", "clear", "contains", "contains_key",
+    "replace", "strip_prefix", "strip_suffix", "split_once", "rsplit_once", "parse", "sort", "sort_by", "sort_by_key",
+    "reverse", "drain", "saturating_sub", "saturating_add", "checked_sub", "checked_add", "exists", "is_file", "is_dir",
+    "parent", "file_name", "extension", "with_extension", "read_to_string", "write_all", "flush",
+];
+
+pub(super) const KT_STD_METHODS: &[&str] = &[
+    "trim", "isEmpty", "isNotEmpty", "isBlank", "isNotBlank", "toString", "hashCode", "equals", "lowercase", "uppercase",
+    "startsWith", "endsWith", "substring", "substringBefore", "substringAfter", "split", "replace", "joinToString",
+    "mapNotNull", "flatMap", "filterNotNull", "forEach", "firstOrNull", "lastOrNull", "take", "takeIf", "takeUnless",
+    "drop", "sortedBy", "sortedByDescending", "distinct", "distinctBy", "groupBy", "associateBy", "toList", "toSet",
+    "toMutableList", "toMap", "containsKey", "getOrNull", "getOrDefault", "onSuccess", "onFailure", "getOrThrow",
+    "getOrElse", "ifBlank", "ifEmpty", "let", "also", "apply", "run",
+];
+
+pub(super) const JS_CANVAS_METHODS: &[&str] = &[
+    "beginPath", "closePath", "moveTo", "lineTo", "stroke", "fill", "arc", "ellipse", "bezierCurveTo",
+    "quadraticCurveTo", "rect", "roundRect", "fillRect", "strokeRect", "clearRect", "fillText", "strokeText",
+    "measureText", "save", "restore", "translate", "scale", "rotate", "setLineDash", "clip",
+];
+
+pub(super) const JS_QML_BUILTIN_METHODS: &[&str] = &[
+    "filter", "map", "forEach", "reduce", "push", "pop", "slice", "splice", "join", "split", "trim", "replace",
+    "includes", "indexOf", "some", "every", "find", "concat", "startsWith", "endsWith", "toLowerCase", "toUpperCase",
+    "beginPath", "closePath", "moveTo", "lineTo", "stroke", "fill", "arc", "fillRect", "strokeRect", "clearRect",
+    "fillText", "save", "restore", "translate", "scale", "rotate", "measureText",
 ];
 
 /// The positions of the commas at bracket depth 0.
@@ -336,13 +362,29 @@ impl<'a> Resolver<'a> {
 
     /// `g` is a method a call reaches only through a receiver (Go's `func (c *Command) X`,
     /// Rust's `fn x(&self)`, a JS / TS / PHP class's method), not a free function.
+    pub(super) fn rs_takes_self(&self, h: &Func) -> bool {
+        let head = h.code.split('{').next().unwrap_or("");
+        re!(r"\(\s*(?:&\s*)?(?:'\w+\s+)?(?:mut\s+)?self\b").search(head).is_some()
+    }
+
+    /// A strictly nested local function defined inside another function body
+    /// (e.g. Kotlin `fun copy(...)` inside `fun merge(...)`): never callable
+    /// from outside its enclosing function.
+    pub(super) fn is_local_nested(&self, h: &Func, caller: &Func) -> bool {
+        let Some(m) = self.g.modules.get(&h.module) else { return false };
+        let outer = m.funcs.iter().find(|o| o.id != h.id && o.kind != "top" && o.start < h.start && h.end <= o.end);
+        match outer {
+            Some(o) => !(caller.file == h.file && o.start <= caller.start && caller.end <= o.end),
+            None => false,
+        }
+    }
+
     pub(super) fn needs_receiver(&self, h: &Func) -> bool {
         if h.file.ends_with(".go") {
             return !h.recv.is_empty();
         }
         if h.file.ends_with(".rs") {
-            let head = h.code.split('{').next().unwrap_or("");
-            return re!(r"\(\s*(?:&\s*)?(?:'\w+\s+)?(?:mut\s+)?self\b").search(head).is_some() || !self.g.modules[&h.module].owner.is_empty();
+            return self.rs_takes_self(h) || !self.g.modules[&h.module].owner.is_empty();
         }
         !self.g.modules[&h.module].owner.is_empty()
     }

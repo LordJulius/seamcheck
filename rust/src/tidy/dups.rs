@@ -94,7 +94,9 @@ pub fn round2(x: f64) -> f64 {
 pub fn dups(t: &Tidy, min_lines: usize, threshold: f64, only: Option<&HashSet<String>>) -> Vec<Group> {
     let g = t.g;
     let size = |f: &Func| f.end + 1 - f.start;
-    let eligible = |f: &Func| f.kind != "top" && size(f) >= min_lines && !t.is_test(&f.file) && !data_only(f);
+    let eligible = |f: &Func| {
+        f.kind != "top" && size(f) >= min_lines && !t.is_test(&f.file) && !t.skip_generated(&f.file) && !data_only(f)
+    };
     let mut want: Option<HashMap<String, HashSet<u64>>> = None;
     if let Some(o) = only {
         // shingle only functions sharing most of their words with a changed one

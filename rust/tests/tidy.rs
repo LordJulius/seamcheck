@@ -246,3 +246,58 @@ fn similarity_rounds_like_python() {
     assert_eq!(dups::round2(0.505), 0.51);
     assert_eq!(dups::round2(2.0 / 3.0), 0.67);
 }
+
+#[test]
+fn split_reports_excluded_and_unindexed_files() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        &[
+            ("lib/a.py", "def f():\n    return 1\n"),
+            ("skip/b.py", "def g():\n    return 2\n"),
+            ("other/c.py", "def h():\n    return 3\n"),
+            ("seamcheck.toml", "[project]\nname = \"s\"\ninclude = [\"lib/**\", \"skip/**\"]\nexclude = [\"skip/**\"]\n"),
+        ],
+    );
+    let (p, g) = loaded(d.path());
+    let t = Tidy::new(&p, &g);
+    let ex = split::split(&t, "skip/b.py");
+    assert_eq!(ex["lines"], 0);
+    assert!(ex["unindexed"].as_str().unwrap().contains("exclude"), "{ex}");
+    let uninc = split::split(&t, "other/c.py");
+    assert!(uninc["unindexed"].as_str().unwrap().contains("include"), "{uninc}");
+    let miss = split::split(&t, "lib/nope.py");
+    assert_eq!(miss["unindexed"], "file not found");
+    let ok = split::split(&t, "lib/a.py");
+    assert!(ok.get("unindexed").is_none(), "{ok}");
+    assert_eq!(ok["functions"], 1);
+}
+
+#[test]
+fn tidy_skips_generated_files_by_default() {
+    let d = tempfile::tempdir().unwrap();
+    let gen_body = format!("// Generated from api/schema/a.json. Do not edit.\nexport function parseA(a: any, b: any) {{\n{}\n  return x0;\n}}\n", body());
+    let gen_copy = format!("// Generated from api/schema/b.json. Do not edit.\nexport function parseB(a: any, b: any) {{\n{}\n  return x0;\n}}\n", body());
+    let hand = format!("export function hand(a: any, b: any) {{\n{}\n  return x0;\n}}\n", body());
+    write(
+        d.path(),
+        &[
+            ("src/a.generated.ts", &gen_body),
+            ("src/BHeader.ts", &gen_copy),
+            ("src/hand.ts", &hand),
+            ("seamcheck.toml", "[project]\nname = \"g\"\ninclude = [\"src/**\"]\n"),
+        ],
+    );
+    let (p, g) = loaded(d.path());
+    let mut t = Tidy::new(&p, &g);
+    assert!(t.is_generated("src/a.generated.ts"));
+    assert!(t.is_generated("src/BHeader.ts"));
+    assert!(!t.is_generated("src/hand.ts"));
+    let hot: Vec<String> = split::hotspots(&t, 10).into_iter().map(|h| h.file).collect();
+    assert_eq!(hot, vec!["src/hand.ts"]);
+    assert!(dups::dups(&t, 12, 0.45, None).is_empty());
+    t.include_generated = true;
+    let hot_all: Vec<String> = split::hotspots(&t, 10).into_iter().map(|h| h.file).collect();
+    assert_eq!(hot_all.len(), 3);
+    assert!(!dups::dups(&t, 12, 0.45, None).is_empty());
+}

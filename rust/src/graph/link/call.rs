@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::helpers::{swift_conforms, DOM_GLOBALS, RS_STD_METHODS};
+use super::helpers::{swift_conforms, DOM_GLOBALS, JS_CANVAS_METHODS, JS_QML_BUILTIN_METHODS, KT_STD_METHODS, RS_STD_METHODS};
 use super::{file_mod_of, is_static, m_or_owner_imports, shares_family, Targets, CTOR_NAMES, SELF};
 use crate::gate::is_test;
 use crate::graph::infer::{self, ends, esc, lower1, re, rxd, upper1, Types, Val};
@@ -94,6 +94,12 @@ impl<'a> Resolver<'a> {
     /// `name` is a parameter or local of `f`, so a bare `name()` calls that
     /// value (core._shadowed).
     pub fn shadowed(&mut self, f: &Func, name: &str) -> bool {
+        // In Elixir a bare `name(...)` always calls a function, never a local
+        // variable (which requires `name.(...)`), and `key: value` is a keyword
+        // pair rather than a typed parameter.
+        if matches!(ext_of(&f.file), ".ex" | ".exs") {
+            return false;
+        }
         if !self.locals.contains_key(&f.id) {
             let rb = matches!(ext_of(&f.file), ".rb" | ".rake" | ".ru");
             let mut loc: HashSet<String> = HashSet::new();
@@ -230,6 +236,22 @@ impl<'a> Resolver<'a> {
                 let own: Vec<&Func> = exts.iter().copied().filter(|h| h.file == f.file).collect();
                 if own.len() == 1 {
                     exts = own;
+                } else if exts.len() > 1 && ends(&f.file, &[".kt", ".kts"]) {
+                    // Kotlin: prefer an extension explicitly imported by name or in the caller's package
+                    let fm = file_mod_of(g, md);
+                    let by_imp: Vec<&Func> = fm
+                        .imported
+                        .get(&c.name)
+                        .map(|(w, _)| exts.iter().copied().filter(|h| g.modules[&h.module].package == *w || h.module == *w).collect())
+                        .unwrap_or_default();
+                    if by_imp.len() == 1 {
+                        exts = by_imp;
+                    } else if !fm.package.is_empty() {
+                        let by_pkg: Vec<&Func> = exts.iter().copied().filter(|h| g.modules[&h.module].package == fm.package).collect();
+                        if by_pkg.len() == 1 {
+                            exts = by_pkg;
+                        }
+                    }
                 }
                 if exts.is_empty() {
                     return nothing();
@@ -541,7 +563,7 @@ impl<'a> Resolver<'a> {
                 .collect();
             if inner.len() == 1 {
                 targets.push((inner[0], true));
-            } else if inner.is_empty() && self.scoped_language(&f.file, md) {
+            } else if inner.is_empty() && (self.scoped_language(&f.file, md) || ends(&f.file, infer::JS_EXTS)) {
                 if ends(&f.file, PARAM_FLOW_EXTS) && self.param_names(f).contains(&c.name) {
                     pending = true; // a parameter: what the callers pass (after this pass)
                 }
@@ -654,6 +676,30 @@ impl<'a> Resolver<'a> {
         if targets.is_empty() && !q.is_empty() && RS_STD_METHODS.contains(&c.name.as_str()) && f.file.ends_with(".rs") {
             // `.unwrap()`, `.len()`, `.push()` on a receiver of unknown type:
             // Option / Result / Vec / String, not a project function of that name
+            return nothing();
+        }
+        if targets.is_empty() && !q.is_empty() && KT_STD_METHODS.contains(&c.name.as_str()) && ends(&f.file, &[".kt", ".kts"]) {
+            // Kotlin/JVM stdlib method on an untyped receiver (`s.trim()`, `res.onFailure {}`, `xs.take(n)`)
+            return nothing();
+        }
+        if targets.is_empty()
+            && !q.is_empty()
+            && c.name == "copy"
+            && ends(&f.file, &[".kt", ".kts"])
+            && c.line > 0
+            && c.line <= md.raw.len()
+            && re!(r"\.copy\s*\(\s*[a-z_]\w*\s*=").search(&md.raw[c.line - 1]).is_some()
+        {
+            // Kotlin compiler-synthesized `data class.copy(field = value)`
+            return nothing();
+        }
+        if targets.is_empty()
+            && !q.is_empty()
+            && JS_CANVAS_METHODS.contains(&c.name.as_str())
+            && is_js
+            && (f.code.contains(".beginPath()") || f.code.contains(".strokeStyle") || f.code.contains(".fillStyle"))
+        {
+            // CanvasRenderingContext2D drawing methods (`ctx.moveTo`, `ctx.stroke`, `ctx.fill`)
             return nothing();
         }
         if targets.is_empty()
@@ -856,6 +902,33 @@ impl<'a> Resolver<'a> {
         let js_file = ends(&f.file, infer::JS_FILE_EXTS);
         if js_file {
             cands.retain(|h| !self.t.js_scoped_patch(h, f));
+        }
+        if !q.is_empty() && !c.chain.is_empty() && ends(&f.file, infer::JS_EXTS) {
+            // `obj.foo()` in JS/TS/QML cannot call a plain free/local function declaration
+            cands.retain(|h| !self.t.js_plain_function(h));
+        }
+        if !q.is_empty() && f.file.ends_with(".qml") && JS_QML_BUILTIN_METHODS.contains(&c.name.as_str()) {
+            // QML JS Array/String/Canvas methods (`xs.filter(...)`) are not C++ Q_INVOKABLEs
+            cands.retain(|h| !ends(&h.file, C_FAMILY));
+        }
+        if ends(&f.file, &[".kt", ".kts", ".rs", ".swift"]) {
+            // Strictly nested local functions (e.g. Kotlin `fun copy()` inside `fun merge()`)
+            // are never callable from outside their enclosing function.
+            cands.retain(|h| !self.is_local_nested(h, f));
+        }
+        if !q.is_empty()
+            && f.file.ends_with(".rs")
+            && !(c.line > 0 && c.line <= md.raw.len() && md.raw[c.line - 1].contains(&format!("::{}", c.name)))
+        {
+            // Rust dot-method call (`x.foo()`) can only reach methods taking `self`, never free functions
+            cands.retain(|h| self.rs_takes_self(h));
+        }
+        if !q.is_empty() && !c.chain.is_empty() && !upper1(q) && ends(&f.file, &[".kt", ".kts"]) {
+            // Kotlin receiver call (`x.foo()`) cannot reach top-level non-extension functions
+            cands.retain(|h| {
+                let hm = &g.modules[&h.module];
+                !h.recv.is_empty() || !hm.owner.is_empty() || !hm.kind.is_empty()
+            });
         }
         if in_test && js_file {
             // a JS test file no module imports keeps its own functions (`on()` of one test's

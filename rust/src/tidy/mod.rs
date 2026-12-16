@@ -16,7 +16,7 @@ pub mod exactness;
 pub mod remove;
 pub mod split;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rayon::prelude::*;
 use serde_json::{Map, Value};
@@ -29,6 +29,15 @@ use crate::project::Project;
 use crate::pyre::Rx;
 
 pub use corpus::Corpus;
+
+const GENERATED_GLOBS: &[&str] = &[
+    "**/*.generated.*",
+    "**/*.pb.*",
+    "**/*_pb2.py",
+    "**/*.g.dart",
+    "**/*.g.cs",
+    "**/*.designer.cs",
+];
 
 /// Names a framework or runtime calls: never "unused" because nothing in the
 /// graph calls them (tidy.ENTRY).
@@ -69,6 +78,8 @@ pub struct Tidy<'a> {
     test_globs: Option<Globs>,
     entry: Option<Rx>,
     entry_in: Globs,
+    generated: HashSet<String>,
+    pub include_generated: bool,
 }
 
 impl<'a> Tidy<'a> {
@@ -77,11 +88,47 @@ impl<'a> Tidy<'a> {
         let test_globs = c.get("tests").map(|_| Globs::new(&list_or(c, "tests", &[])));
         let entry = c.get("entry").map(crate::config::py_str).filter(|s| !s.is_empty()).and_then(|s| Rx::new(&s).ok());
         let entry_in = Globs::new(&list_or(c, "entry_in", &[]));
-        let mut t = Tidy { p, g, tests: HashMap::new(), test_globs, entry, entry_in };
-        let files: BTreeSet<&String> = p.files.iter().chain(g.by_file.keys()).collect();
-        let tests: Vec<(String, bool)> = files.into_par_iter().map(|r| (r.clone(), t.test_of(r))).collect();
-        t.tests = tests.into_iter().collect();
+        let mut gen_pats: Vec<String> = GENERATED_GLOBS.iter().map(|s| s.to_string()).collect();
+        gen_pats.extend(list_or(c, "generated", &[]));
+        let gen_globs = Globs::new(&gen_pats);
+        let mut t = Tidy {
+            p,
+            g,
+            tests: HashMap::new(),
+            test_globs,
+            entry,
+            entry_in,
+            generated: HashSet::new(),
+            include_generated: false,
+        };
+        let files: Vec<&String> = p.files.iter().chain(g.by_file.keys()).collect::<BTreeSet<_>>().into_iter().collect();
+        let flags: Vec<(String, bool, bool)> = files
+            .into_par_iter()
+            .map(|r| {
+                let is_t = t.test_of(r);
+                let is_g = gen_globs.any(r) || has_generated_header(g, r);
+                (r.clone(), is_t, is_g)
+            })
+            .collect();
+        for (r, is_t, is_g) in flags {
+            t.tests.insert(r.clone(), is_t);
+            if is_g {
+                t.generated.insert(r);
+            }
+        }
         t
+    }
+
+    pub fn is_generated(&self, rel: &str) -> bool {
+        self.generated.contains(rel)
+    }
+
+    pub fn skip_generated(&self, rel: &str) -> bool {
+        !self.include_generated && self.is_generated(rel)
+    }
+
+    pub fn generated_count(&self) -> usize {
+        self.generated.iter().filter(|r| !self.is_test(r)).count()
     }
 
     fn test_of(&self, rel: &str) -> bool {
@@ -127,6 +174,15 @@ impl<'a> Tidy<'a> {
         let Some(m) = self.module(f) else { return &[] };
         slice(&m.raw, f.start.saturating_sub(1), f.end)
     }
+}
+
+fn has_generated_header(g: &Graph, rel: &str) -> bool {
+    let Some(raw) = g.by_file.get(rel).and_then(|ms| ms.first()).and_then(|m| g.modules.get(m)).map(|m| m.raw.as_slice())
+    else {
+        return false;
+    };
+    let head = raw.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
+    crate::gate::is_generated_head(&head)
 }
 
 /// Python's `xs[a:b]` on a slice (clamped).

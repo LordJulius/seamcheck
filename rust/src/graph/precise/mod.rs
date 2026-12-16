@@ -33,7 +33,7 @@ use crate::model::{Call, Func};
 use crate::project::{ext_of, Project};
 use crate::pyre::Rx;
 use lsp::{Batch, Client, Dead};
-pub use servers::{servers, which};
+pub use servers::{servers, servers_for, which};
 
 const WAIT: f64 = 300.0; // seconds a server may take to load the workspace before its first answer
 const TIMEOUT: f64 = 60.0; // seconds without any answer before a busy server is given up on
@@ -402,7 +402,7 @@ pub fn refine(g: &mut Graph, p: &Project, cache_in: Option<&Path>) {
     let cfg = p.config.table("precise");
     let num = |k: &str, d: f64| cfg.get(k).and_then(Value::as_f64).unwrap_or(d);
     let (wait, timeout) = (num("wait", WAIT), num("timeout", TIMEOUT));
-    let (found, mut warnings) = servers(&p.config);
+    let (found, mut warnings) = servers_for(&p.config, Some(&p.root));
     let trace = g.trace.take().unwrap_or_default();
     let mut memo: HashMap<String, Vec<String>> = HashMap::new();
     let mut texts = |rel: &str| -> Vec<String> { memo.entry(rel.to_string()).or_insert_with(|| p.text(rel).split('\n').map(String::from).collect()).clone() };

@@ -478,6 +478,9 @@ pub fn blank(text: &str, lang: &str, keep_strings: bool) -> (String, Vec<(usize,
     if lang == "ruby" {
         return blank_ruby(text, keep_strings);
     }
+    if lang == "elixir" {
+        return blank_elixir(text, keep_strings, true);
+    }
     blank_bytes(text, lang, keep_strings, true)
 }
 
@@ -485,6 +488,9 @@ pub fn blank(text: &str, lang: &str, keep_strings: bool) -> (String, Vec<(usize,
 pub fn blank_text(text: &str, lang: &str, keep_strings: bool) -> String {
     if lang == "ruby" {
         return blank_ruby(text, keep_strings).0;
+    }
+    if lang == "elixir" {
+        return blank_elixir(text, keep_strings, false).0;
     }
     blank_bytes(text, lang, keep_strings, false).0
 }
@@ -1112,6 +1118,206 @@ fn blank_ruby(text: &str, keep: bool) -> (String, Vec<(usize, String)>) {
     (s, rb.strings)
 }
 
+// --- Elixir -------------------------------------------------------------------
+// Elixir interpolates `#{...}` inside double-quoted strings (including quoted
+// atoms `:"..."`), single-quoted charlists, heredocs, and lowercase sigils
+// (`~s(...)`, `~w(...)`; uppercase sigils like `~S(...)` do not interpolate).
+// Wiping only the literal segments keeps interpolated code visible to adapters
+// and prevents nested quotes inside `#{...}` from desyncing quote state.
+
+struct Ex<'a> {
+    t: &'a [u8],
+    out: Vec<u8>,
+    strings: Vec<(usize, String)>,
+    keep: bool,
+    collect: bool,
+    line: usize,
+}
+
+impl<'a> Ex<'a> {
+    fn code(&mut self, mut i: usize, interp: bool) -> usize {
+        let t = self.t;
+        let n = t.len();
+        let mut depth = 0usize;
+        while i < n {
+            let c = t[i];
+            if c == b'\n' {
+                if self.collect {
+                    self.line += 1;
+                }
+                i += 1;
+                continue;
+            }
+            if interp && c == b'{' {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            if interp && c == b'}' {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+                i += 1;
+                continue;
+            }
+            if c == b'#' {
+                let j = bfind(t, b"\n", i).unwrap_or(n);
+                wipe(&mut self.out, i, j);
+                i = j;
+                continue;
+            }
+            if c == b'?'
+                && i + 1 < n
+                && !matches!(t[i + 1], b' ' | b'\t' | b'\n' | b'\r')
+                && !prev(t, i).is_some_and(|(_, p)| p.is_alphanumeric() || p == '_')
+            {
+                // ?#, ?", ?é, and escaped char literals like ?\", ?\', ?\\
+                i = if t[i + 1] == b'\\' && i + 2 < n { nx(t, i + 2) } else { nx(t, i + 1) }.min(n);
+                continue;
+            }
+            if c == b'~' && i + 2 < n {
+                if let Some(letter) = ch(t, i + 1).filter(|x| x.is_alphabetic()) {
+                    let opi = nx(t, i + 1);
+                    if let Some(op) = ch(t, opi).filter(|_| opi < n) {
+                        if let Some(cl) = sigil_close(op) {
+                            let do_interp = letter.is_lowercase();
+                            if t[opi..].starts_with(b"\"\"\"") || t[opi..].starts_with(b"'''") {
+                                i = self.quoted(opi + 3, t[opi], true, do_interp);
+                            } else {
+                                i = self.delimited(opi + 1, op as u8, cl as u8, do_interp);
+                            }
+                            continue;
+                        }
+                    }
+                }
+            }
+            if c == b'"' || c == b'\'' {
+                let triple = t[i..].starts_with(&[c, c, c]);
+                let ql = if triple { 3 } else { 1 };
+                i = self.quoted(i + ql, c, triple, true);
+                continue;
+            }
+            i += 1;
+        }
+        n
+    }
+
+    fn quoted(&mut self, start: usize, q: u8, triple: bool, interp: bool) -> usize {
+        let t = self.t;
+        let n = t.len();
+        let start_line = self.line;
+        let mut seg = start;
+        let mut j = start;
+        while j < n {
+            let x = t[j];
+            if x == b'\n' {
+                if self.collect {
+                    self.line += 1;
+                }
+                j += 1;
+                continue;
+            }
+            if x == b'\\' {
+                if self.collect && j + 1 < n && t[j + 1] == b'\n' {
+                    self.line += 1;
+                }
+                j = nx(t, j + 1).min(n);
+                continue;
+            }
+            if interp && x == b'#' && j + 1 < n && t[j + 1] == b'{' {
+                if !self.keep {
+                    wipe(&mut self.out, seg, j);
+                }
+                let close = self.code(j + 2, true);
+                if close >= n {
+                    j = n;
+                    seg = n;
+                    break;
+                }
+                j = close + 1;
+                seg = j;
+                continue;
+            }
+            if x == q && (!triple || t[j..].starts_with(&[q, q, q])) {
+                break;
+            }
+            j += 1;
+        }
+        if !self.keep {
+            wipe(&mut self.out, seg, j);
+        }
+        if self.collect {
+            self.strings.push((start_line, bstr(t, start, j)));
+        }
+        let ql = if triple { 3 } else { 1 };
+        n.min(j + ql)
+    }
+
+    fn delimited(&mut self, start: usize, op: u8, cl: u8, interp: bool) -> usize {
+        let t = self.t;
+        let n = t.len();
+        let start_line = self.line;
+        let mut seg = start;
+        let mut j = start;
+        let mut depth = 1usize;
+        while j < n {
+            let x = t[j];
+            if x == b'\n' {
+                if self.collect {
+                    self.line += 1;
+                }
+                j += 1;
+                continue;
+            }
+            if x == b'\\' {
+                if self.collect && j + 1 < n && t[j + 1] == b'\n' {
+                    self.line += 1;
+                }
+                j = nx(t, j + 1).min(n);
+                continue;
+            }
+            if interp && x == b'#' && j + 1 < n && t[j + 1] == b'{' {
+                if !self.keep {
+                    wipe(&mut self.out, seg, j);
+                }
+                let close = self.code(j + 2, true);
+                if close >= n {
+                    j = n;
+                    seg = n;
+                    break;
+                }
+                j = close + 1;
+                seg = j;
+                continue;
+            }
+            if x == cl && (op == cl || depth == 1) {
+                break;
+            }
+            if op != cl && x == op {
+                depth += 1;
+            } else if op != cl && x == cl {
+                depth -= 1;
+            }
+            j += 1;
+        }
+        if !self.keep {
+            wipe(&mut self.out, seg, j);
+        }
+        if self.collect {
+            self.strings.push((start_line, bstr(t, start, j)));
+        }
+        n.min(j + 1)
+    }
+}
+
+fn blank_elixir(text: &str, keep: bool, collect: bool) -> (String, Vec<(usize, String)>) {
+    let mut ex = Ex { t: text.as_bytes(), out: text.as_bytes().to_vec(), strings: Vec::new(), keep, collect, line: 1 };
+    ex.code(0, false);
+    let s = String::from_utf8(ex.out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    (s, ex.strings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1131,7 +1337,7 @@ mod tests {
             "# py é\ns = '''a\né''' + \"b\\\n\" + 'c",
             "~é(x) ~a(é) ~b[x[y]z] r#\"\" 'a 'é' \\",
         ];
-        for lang in ["python", "elixir", "gdscript", "js", "kotlin", "rust", "c", "swift", "php"] {
+        for lang in ["python", "gdscript", "js", "kotlin", "rust", "c", "swift", "php"] {
             for s in samples {
                 for keep in [false, true] {
                     assert_eq!(blank(s, lang, keep), blank_chars(s, lang, keep), "{lang} keep={keep}: {s:?}");
@@ -1155,5 +1361,29 @@ mod tests {
     fn elixir_sigils_and_chars() {
         let (c, _) = blank("x = ~w(a b)\ny = ?#\n", "elixir", false);
         assert_eq!(c, "x = ~w(   )\ny = ?#\n");
+    }
+
+    #[test]
+    fn elixir_interpolation_and_nested_quotes() {
+        let src = concat!(
+            "a = \"Allow #{kind_name(k)}\"\n",
+            "b = :\"home.market.#{market_slug(s)}\"\n",
+            "c = \"#{if ok, do: \"on OS-V's screen\", else: \"off\"}\"\n",
+            "d = aa_line(x)\n",
+            "e = ~s(hi #{greet(%{a: 1})}) <> ~S(raw #{ignored()})\n",
+            "f = \"escaped \\#{nope()} and \" <> [?\\\", ?\\']\n",
+            "g = after_chars()\n",
+        );
+        let (c, _) = blank(src, "elixir", false);
+        assert_eq!(c.len(), src.len(), "byte offsets preserved");
+        assert!(c.contains("#{kind_name(k)}"), "{c}");
+        assert!(c.contains("#{market_slug(s)}"), "{c}");
+        assert!(!c.contains("Allow"), "{c}");
+        assert!(!c.contains("OS-V's"), "{c}");
+        assert!(c.contains("d = aa_line(x)"), "apostrophe inside nested interpolated string must not desync: {c}");
+        assert!(c.contains("#{greet(%{a: 1})}"), "nested braces inside interpolation: {c}");
+        assert!(!c.contains("ignored()"), "uppercase sigil must not interpolate: {c}");
+        assert!(!c.contains("nope()"), "escaped interpolation must be wiped: {c}");
+        assert!(c.contains("g = after_chars()"), "escaped char literals must not open strings: {c}");
     }
 }

@@ -10,6 +10,7 @@ use super::lsp::Client;
 use crate::config::Config;
 
 const TS: &[&str] = &[".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const CPP: &[&str] = &[".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh"];
 
 fn defaults() -> IndexMap<String, Vec<String>> {
     let mut d: IndexMap<String, Vec<String>> = IndexMap::new();
@@ -18,6 +19,9 @@ fn defaults() -> IndexMap<String, Vec<String>> {
     d.insert(".go".into(), vec!["gopls".into()]);
     for e in TS {
         d.insert(e.to_string(), vec!["tsserver".into()]);
+    }
+    for e in CPP {
+        d.insert(e.to_string(), vec!["clangd".into()]);
     }
     d
 }
@@ -80,10 +84,34 @@ pub fn which(exe: &str) -> Option<Vec<String>> {
     None
 }
 
+fn local_tsserver(root: &Path) -> Option<Vec<String>> {
+    let node = on_path("node")?;
+    let rel = Path::new("node_modules/typescript/lib/tsserver.js");
+    let direct = root.join(rel);
+    if direct.is_file() {
+        return Some(vec![node.to_string_lossy().into_owned(), direct.to_string_lossy().into_owned()]);
+    }
+    let mut subs: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join(rel))
+        .filter(|p| p.is_file())
+        .collect();
+    subs.sort();
+    subs.into_iter()
+        .next()
+        .map(|js| vec![node.to_string_lossy().into_owned(), js.to_string_lossy().into_owned()])
+}
+
 /// ext -> the command to run, for each server that is installed, and a
 /// warning for each one the project configured that isn't. A built-in
 /// default that isn't installed is simply not used.
 pub fn servers(config: &Config) -> (IndexMap<String, Vec<String>>, Vec<String>) {
+    servers_for(config, None)
+}
+
+/// Like [`servers`], also discovering a workspace-local `node_modules/typescript/lib/tsserver.js`.
+pub fn servers_for(config: &Config, root: Option<&Path>) -> (IndexMap<String, Vec<String>>, Vec<String>) {
     let conf: IndexMap<String, Value> =
         config.table("precise").get("servers").and_then(Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default();
     let mut all: IndexMap<String, Value> = defaults().into_iter().map(|(k, v)| (k, json!(v))).collect();
@@ -97,7 +125,8 @@ pub fn servers(config: &Config) -> (IndexMap<String, Vec<String>>, Vec<String>) 
             Value::Array(xs) if !xs.is_empty() => xs.iter().map(crate::config::py_str).collect(),
             _ => continue, // `".js" = []`: that language stays static
         };
-        match which(&argv[0]) {
+        let found = which(&argv[0]).or_else(|| (argv[0] == "tsserver").then(|| root.and_then(local_tsserver)).flatten());
+        match found {
             Some(mut exe) => {
                 exe.extend(argv[1..].iter().cloned());
                 out.insert(ext, exe);
@@ -150,6 +179,11 @@ pub fn client(argv: &[String], root: &str) -> std::io::Result<Client> {
             opts["linkedProjects"] = json!([linked]);
         }
         return Client::lsp(argv, root, &[("CARGO_NET_OFFLINE", "true")], opts);
+    }
+    if default && nm == "clangd" {
+        let mut a = argv.to_vec();
+        a.extend(["--log=error".to_string(), "--background-index=false".to_string()]);
+        return Client::lsp(&a, root, &[], Value::Null);
     }
     Client::lsp(argv, root, &[], Value::Null)
 }
