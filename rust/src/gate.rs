@@ -34,6 +34,65 @@ pub(crate) fn git(root: &std::path::Path, args: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
+/// The files of a NUL-separated git listing (`-z`): names with spaces stay whole.
+pub(crate) fn z_list(out: &str) -> Vec<String> {
+    out.split('\0').filter(|l| !l.is_empty()).map(String::from).collect()
+}
+
+/// Untracked files under the project root, relative to it.
+pub(crate) fn untracked(root: &std::path::Path) -> Vec<String> {
+    z_list(&git(root, &["ls-files", "-z", "--others", "--exclude-standard"]).unwrap_or_default())
+}
+
+/// The path in a `--- a/...` / `+++ b/...` diff header line (`rest`: after "--- " or "+++ "), without the side
+/// prefix: git ends the line with a tab when the name holds a space, and quotes a name with unusual bytes
+/// ("b/caf\303\251.py"). None for /dev/null.
+pub(crate) fn diff_header_path(rest: &str, side: &str) -> Option<String> {
+    let rest = rest.trim_end_matches(['\t', '\r']);
+    let name = if rest.starts_with('"') && rest.ends_with('"') && rest.len() >= 2 {
+        unquote_c(&rest[1..rest.len() - 1])
+    } else {
+        rest.to_string()
+    };
+    name.strip_prefix(side).map(String::from)
+}
+
+/// Git's C-style quoting of a path (core.quotePath): \\ \" \t \n and octal bytes.
+fn unquote_c(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 1 < b.len() {
+            let c = b[i + 1];
+            // \ooo: three octal digits, one byte (UTF-8 names come as several of these)
+            if i + 3 < b.len() && b[i + 1..i + 4].iter().all(|d| (b'0'..=b'7').contains(d)) {
+                let v = (b[i + 1] - b'0') as u32 * 64 + (b[i + 2] - b'0') as u32 * 8 + (b[i + 3] - b'0') as u32;
+                if v <= 255 {
+                    out.push(v as u8);
+                    i += 4;
+                    continue;
+                }
+            }
+            out.push(match c {
+                b'n' => b'\n',
+                b't' => b'\t',
+                b'r' => b'\r',
+                b'a' => 7,
+                b'b' => 8,
+                b'f' => 12,
+                b'v' => 11,
+                other => other,
+            });
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub fn is_test(p: &Project, rel: &str) -> bool {
     match p.config.table("tidy").get("tests") {
         Some(_) => match_any(rel, &list_or(p.config.table("tidy"), "tests", &[])),
@@ -61,26 +120,19 @@ pub fn changed_lines(p: &Project, r: &str, staged: bool) -> Lines {
 /// happened after (impact: a function that lost lines changed too).
 pub fn changed_lines_with(p: &Project, r: &str, staged: bool, deletions: bool) -> Lines {
     let mut out: Lines = BTreeMap::new();
-    let mut args = vec!["diff", "-U0", "--no-color"];
+    // --relative: paths relative to the project root (and only its files) when seamcheck.toml sits in a subfolder
+    // of the git work tree; the project's own paths are relative to that root
+    let mut args = vec!["diff", "-U0", "--no-color", "--relative"];
     if staged {
         args.push("--cached");
     }
     args.push(r);
     let Some(diff) = git(&p.root, &args) else { return out };
-    let untracked: Vec<String> = if staged {
-        vec![]
-    } else {
-        git(&p.root, &["ls-files", "--others", "--exclude-standard"])
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(String::from)
-            .collect()
-    };
+    let untracked: Vec<String> = if staged { vec![] } else { untracked(&p.root) };
     let mut cur: Option<String> = None;
     for line in diff.split('\n') {
         if let Some(rest) = line.strip_prefix("+++ ") {
-            cur = rest.strip_prefix("b/").map(String::from);
-            let _ = rest;
+            cur = diff_header_path(rest, "b/");
         } else if line.starts_with("@@") {
             if let Some(c) = &cur {
                 if let Some(m) = hunk().search(line) {
@@ -107,7 +159,7 @@ pub fn changed_lines_with(p: &Project, r: &str, staged: bool, deletions: bool) -
 /// Added lines whose text the same change removed somewhere (moved code),
 /// and the files code moved out of.
 pub fn moved_lines(p: &Project, r: &str, staged: bool, lines: &Lines) -> (HashMap<String, HashSet<usize>>, BTreeSet<String>) {
-    let mut args = vec!["diff", "-U0", "--no-color", "-M"];
+    let mut args = vec!["diff", "-U0", "--no-color", "-M", "--relative"];
     if staged {
         args.push("--cached");
     }
@@ -120,7 +172,7 @@ pub fn moved_lines(p: &Project, r: &str, staged: bool, lines: &Lines) -> (HashMa
     let mut src: Option<String> = None;
     for line in diff.split('\n') {
         if let Some(rest) = line.strip_prefix("--- ") {
-            src = rest.strip_prefix("a/").map(String::from);
+            src = diff_header_path(rest, "a/");
         } else if let (Some(body), Some(sf)) = (line.strip_prefix('-'), &src) {
             let t = crate::pyre::strip(body);
             if !t.is_empty() {

@@ -143,11 +143,11 @@ pub fn cfg(p: &Project) -> &Map<String, Value> {
 /// Files changed since `ref` (committed, staged, unstaged) plus untracked (tidy.changed_files).
 pub fn changed_files(p: &Project, r: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    for args in [vec!["diff", "--name-only", r], vec!["ls-files", "--others", "--exclude-standard"]] {
-        if let Some(o) = crate::gate::git(&p.root, &args) {
-            out.extend(o.lines().map(|l| crate::pyre::strip(l)).filter(|l| !l.is_empty()).map(String::from));
-        }
+    // -z: names with spaces stay whole; --relative: relative to the project root, like the project's own paths
+    if let Some(o) = crate::gate::git(&p.root, &["diff", "--name-only", "-z", "--relative", r]) {
+        out.extend(crate::gate::z_list(&o));
     }
+    out.extend(crate::gate::untracked(&p.root));
     out
 }
 
