@@ -15,7 +15,7 @@ use crate::pyre::Rx;
 use crate::rules::{run_rules, suppressed};
 
 pub const DEFAULT_TESTS: &[&str] = &[
-    "test/**", "tests/**", "**/test/**", "**/tests/**", "**/__tests__/**", "**/src/test/**", "**/src/androidTest/**",
+    "test/**", "tests/**", "**/test/**", "**/tests/**", "autotests/**", "**/autotests/**", "**/__tests__/**", "**/src/test/**", "**/src/androidTest/**",
     "**/*.test.*", "**/*.spec.*", "**/*_test.*", "**/test_*.py", "**/*Test.kt", "**/*Test.java", "**/*_spec.rb",
     "**/spec/**/*.rb", "**/test_*.rb", "Tests/**", "**/Tests/**", "**/*Tests.swift", "**/*Tests.kt", "**/*Tests.java",
     "**/*.Tests/**", "**/*.Specs/**", "**/*Tests.cs", "**/*Test.cs", "test-helpers/**", "**/test-helpers/**",

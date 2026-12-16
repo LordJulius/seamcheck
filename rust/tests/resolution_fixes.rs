@@ -65,3 +65,116 @@ fn js_local_const_fn_and_canvas_ctx_not_guessed() {
     assert!(!es.iter().any(|(t, _, _)| t.starts_with("src/other.")), "must not guess other files: {es:?}");
     assert!(es.iter().all(|(_, _, exact)| *exact), "must have no fuzzy guesses: {es:?}");
 }
+
+#[test]
+fn cpp_multifile_class_resolves_sibling_methods_exact() {
+    let (_d, g) = load(&[
+        (
+            "src/Client.h",
+            "class Client {\npublic:\n  void api();\n  void extra();\n};\n",
+        ),
+        (
+            "src/Client.cpp",
+            "#include \"Client.h\"\nvoid Client::api() {}\n",
+        ),
+        (
+            "src/ClientExtra.cpp",
+            "#include \"Client.h\"\nvoid Client::extra() {\n  api();\n}\n",
+        ),
+    ]);
+    let es = g.edges.get("src/ClientExtra.Client.extra").cloned().unwrap_or_default();
+    assert_eq!(es, vec![("src/Client.api".to_string(), 3, true)], "multi-file C++ class method must be exact: {es:?}");
+}
+
+#[test]
+fn rust_external_imported_type_shadows_unrelated_project_struct() {
+    let (_d, g) = load(&[
+        ("src/map.rs", "pub struct Map;\nimpl Map { pub fn get(&self, _k: &str) {} }\n"),
+        (
+            "src/ecalc.rs",
+            "use serde_json::{Map, Value};\npub fn field(inputs: &Map<String, Value>, k: &str) -> Option<&Value> {\n    inputs.get(k)\n}\n",
+        ),
+    ]);
+    let es = g.edges.get("src/ecalc.field").cloned().unwrap_or_default();
+    assert!(es.is_empty(), "use serde_json::Map must not resolve to unrelated src/map.rs Map: {es:?}");
+}
+
+#[test]
+fn kotlin_explicit_extension_import_and_computed_getter_and_ext_receiver() {
+    let (_d, g) = load(&[
+        ("app/util/JsonExt.kt", "package app.util\nimport org.json.JSONObject\nfun JSONObject.text(k: String): String = \"\"\n"),
+        ("app/other/OtherExt.kt", "package app.other\nimport org.json.JSONObject\nfun JSONObject.text(k: String): String = \"\"\n"),
+        ("app/Exec.kt", "package app\nclass DeviceExec { fun execute() {} }\nclass Gate { fun update() {} }\n"),
+        (
+            "app/Client.kt",
+            "package app\nimport okhttp3.OkHttpClient\nimport kotlinx.coroutines.flow.MutableStateFlow\nclass HubClient { fun httpClient(): OkHttpClient = OkHttpClient() }\nclass Vm { val state: MutableStateFlow<Int> = MutableStateFlow(0) }\n",
+        ),
+        (
+            "app/Use.kt",
+            "package app.use\nimport org.json.JSONObject\nimport app.HubClient\nimport app.Vm\nimport app.util.text\nclass Sync(private val hub: HubClient) {\n  private val http get() = hub.httpClient()\n  fun fetch() { http.newCall(req).execute() }\n  fun read(row: JSONObject) { row.text(\"a\") }\n}\nfun Vm.bump() { state.update { it + 1 } }\n",
+        ),
+    ]);
+    let read_es = g.edges.get("app/Use.Sync.read").cloned().unwrap_or_default();
+    assert_eq!(read_es, vec![("app/util/JsonExt.text".to_string(), 9, true)], "explicitly imported Kotlin extension must be exact: {read_es:?}");
+    let fetch_es = g.edges.get("app/Use.Sync.fetch").cloned().unwrap_or_default();
+    assert!(!fetch_es.iter().any(|(t, _, _)| t.ends_with(".execute")), "computed getter http must be OkHttpClient (ext): {fetch_es:?}");
+    let bump_es = g.edges.get("app/Use.bump").cloned().unwrap_or_default();
+    assert!(!bump_es.iter().any(|(t, _, _)| t.ends_with(".update")), "Vm.bump extension must resolve Vm.state as MutableStateFlow (ext): {bump_es:?}");
+}
+
+#[test]
+fn ts_array_hof_callback_and_zustand_get_state() {
+    let (_d, g) = load(&[
+        (
+            "src/mapper.ts",
+            "export const mapperClient = {\n  map: (id: number) => id,\n};\n",
+        ),
+        (
+            "src/store.ts",
+            "import { create } from \"zustand\";\nexport const usePanelStore = create((set) => ({\n  applyOp: (x: number) => x,\n}));\n",
+        ),
+        (
+            "src/jotaiStore.ts",
+            "import { createStore } from \"jotai\";\nexport const jotaiStore = createStore();\nexport const cache = { set: (k: string, v: number) => v };\n",
+        ),
+        (
+            "src/use.ts",
+            "import { usePanelStore } from \"./store\";\nimport { jotaiStore } from \"./jotaiStore\";\nexport function run(xs: any) {\n  const ys = xs.map((x: any) => x + 1);\n  usePanelStore.getState().applyOp(1);\n  jotaiStore.set(\"a\", 1);\n  return ys;\n}\n",
+        ),
+    ]);
+    let es = g.edges.get("src/use.run").cloned().unwrap_or_default();
+    assert!(!es.iter().any(|(t, _, _)| t.ends_with(".map")), "xs.map((x) => ...) must not guess mapperClient.map: {es:?}");
+    assert!(!es.iter().any(|(t, _, _)| t.ends_with(".set")), "jotai createStore().set must stay external, not guess cache.set: {es:?}");
+    assert!(es.contains(&("src/store.applyOp".to_string(), 5, true)), "usePanelStore.getState().applyOp must be exact: {es:?}");
+}
+
+#[test]
+fn cargo_toml_array_before_name_and_rust_let_some_and_closure_typing() {
+    let (_d, g) = load(&[
+        (
+            "Cargo.toml",
+            "[package]\nauthors = [\"Someone <a@b.c>\"]\nname = \"mycrate\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde_json = \"1\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub mod palette;\npub mod astro;\npub use astro::Astro;\n",
+        ),
+        (
+            "src/palette.rs",
+            "pub struct Palette;\nimpl Palette { pub fn get(&self, _k: &str) -> i32 { 0 } }\n",
+        ),
+        (
+            "src/astro.rs",
+            "use serde_json::Value;\npub struct Event { pub id: String }\npub struct Astro { pub events: Vec<Event> }\nimpl Astro { pub fn panel(&self) -> &Astro { self } }\npub fn parse(_v: &Value) -> Option<Astro> { None }\npub fn use_all(hit: &mut Value, places: &[Value]) {\n    let Some(detail) = hit.get_mut(\"setting\").and_then(Value::as_object_mut) else { return };\n    let _ = detail.get(\"control\");\n    let Some(a) = hit.get(\"astro\").and_then(parse) else { return };\n    let _ = a.panel().events.get(0);\n    let one = |o: &Value| { let _ = o.get(\"op\"); };\n    let _ = one(hit);\n    for p in places.iter().take(2) {\n        let _ = p.get(\"lat\");\n    }\n}\n",
+        ),
+        (
+            "examples/demo.rs",
+            "use mycrate::Astro;\npub fn run(a: &Astro) {\n    let _ = a.panel();\n}\n",
+        ),
+    ]);
+    let use_es = g.edges.get("src/astro.use_all").cloned().unwrap_or_default();
+    assert!(!use_es.iter().any(|(t, _, _)| t.ends_with(".get")), "Value/Vec .get must not guess Palette.get: {use_es:?}");
+    assert!(use_es.contains(&("src/astro.panel".to_string(), 10, true)), "let Some(a) = ...and_then(parse) must resolve a.panel() exact: {use_es:?}");
+    let demo_es = g.edges.get("examples/demo.run").cloned().unwrap_or_default();
+    assert!(demo_es.contains(&("src/astro.panel".to_string(), 3, true)), "use mycrate::Astro with authors=[...] before name must resolve exact: {demo_es:?}");
+}

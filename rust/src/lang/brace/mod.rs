@@ -103,7 +103,7 @@ fn literal(tk: &str, first: &str) -> Option<&'static str> {
 
 fn field_assign(tk: &str) -> Option<&'static crate::pyre::Rx> {
     Some(match tk {
-        "kotlin" => re!(r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*=(?!=)"),
+        "kotlin" => re!(r"\b(?:val|var)\s+([A-Za-z_]\w*)\s*(?:get\s*\(\s*\)\s*)?=(?!=)"),
         "swift" => re!(r"\b(?:let|var)\s+([A-Za-z_]\w*)\s*=(?!=)"),
         "js" => re!(r"^\s*(?:(?:private|public|protected|readonly|static|declare|override|export|const|let|var)\s+)*#?([A-Za-z_$][\w$]*)\s*[?!]?\s*(?::[^=;\n]+)?=(?![=>])"),
         "php" => re!(r"(?:private|public|protected|var)\s+(?:readonly\s+)?(?:\??[\\\w]+\s+)?(\$\w+)\s*=(?!=)"),
@@ -878,6 +878,15 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                             .match_start(rw(code, text, at, 400))
                             .is_some()
                     {
+                        if home == 0
+                            && (ch[0] == "create()" || ch[0] == "createStore()")
+                            && text.contains("zustand")
+                        {
+                            add(
+                                fields.entry(hname.clone()).or_default().entry(m.s(1).to_string()).or_default(),
+                                "\0zustand:".to_string(),
+                            );
+                        }
                         continue; // `create((set) => ({ applyOp }))`: a library object holding project callbacks
                     }
                     let key = if php { m.s(1).trim_start_matches('$').to_string() } else { m.s(1).to_string() };
@@ -976,7 +985,7 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
         let got = |fields: &mut Fields, k: &str, v: String| {
             add(fields.entry(hname.clone()).or_default().entry(k.to_string()).or_default(), v);
         };
-        if !inside[i] && matches!(tk, "cpp" | "jvm" | "kotlin" | "js" | "swift") {
+        if !inside[i] && matches!(tk, "cpp" | "jvm" | "kotlin" | "js" | "swift" | "rust") {
             for (nm, ty) in elements(tk, ln) {
                 got(&mut fields, &nm, ty); // `QHash<QString, Player*> m_players;`: its elements
             }

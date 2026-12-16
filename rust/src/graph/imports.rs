@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Map, Value};
 
-use crate::graph::infer::{re, rxd};
+use crate::graph::infer::re;
 use crate::graph::Graph;
 use crate::lang::ruby::link::normpath;
 use crate::project::Project;
@@ -450,22 +450,43 @@ impl<'a> Imports<'a> {
             let d = dirname(&rel).to_string();
             let src = if d.is_empty() { "src".to_string() } else { format!("{d}/src") };
             let txt = self.read(&rel).unwrap_or_default();
-            // `[lib] path = "x/lib.rs"` / `[[bin]] path = "crates/core/main.rs"`: the crate root is there
-            for r in re!(r#"(?ms)^\[\[?(?:lib|bin)\]\]?[^\[]*?^\s*path\s*=\s*"([^"]+)""#).find_iter(&txt) {
-                let rd = normpath(&join(&d, dirname(r.s(1))));
-                dirs.push((rd.clone(), rd));
+            // Parse [package], [lib], [[bin]] line-by-line so array fields like `authors = [...]`
+            // before `name = "..."` do not truncate the section scan.
+            let mut section = String::new();
+            let mut pkg_name = String::new();
+            let mut lib_name = String::new();
+            let mut lib_path = String::new();
+            for line in txt.lines() {
+                if let Some(hm) = re!(r"^\s*\[\[?([^\]]+?)\]\]?\s*(?:#.*)?$").match_start(line) {
+                    section = hm.s(1).trim().to_string();
+                    continue;
+                }
+                if section == "package" {
+                    if let Some(nm) = re!(r#"^\s*name\s*=\s*"([^"]+)""#).match_start(line) {
+                        pkg_name = nm.s(1).to_string();
+                    }
+                } else if section == "lib" {
+                    if let Some(nm) = re!(r#"^\s*name\s*=\s*"([^"]+)""#).match_start(line) {
+                        lib_name = nm.s(1).to_string();
+                    } else if let Some(pm) = re!(r#"^\s*path\s*=\s*"([^"]+)""#).match_start(line) {
+                        lib_path = pm.s(1).to_string();
+                        let rd = normpath(&join(&d, dirname(&lib_path)));
+                        dirs.push((rd.clone(), rd));
+                    }
+                } else if section == "bin" {
+                    if let Some(pm) = re!(r#"^\s*path\s*=\s*"([^"]+)""#).match_start(line) {
+                        let rd = normpath(&join(&d, dirname(pm.s(1))));
+                        dirs.push((rd.clone(), rd));
+                    }
+                }
             }
             dirs.push((d.clone(), src.clone()));
-            for sect in ["package", "lib"] {
-                if let Some(mm) = rxd(&format!(r#"(?ms)^\[{sect}\][^\[]*?^\s*name\s*=\s*"([^"]+)""#)).search(&txt) {
-                    let lib = re!(r#"(?ms)^\[lib\][^\[]*?^\s*path\s*=\s*"([^"]+)""#).search(&txt);
-                    let val = match lib {
-                        Some(l) => normpath(&join(&d, dirname(l.s(1)))),
-                        None => src.clone(),
-                    };
-                    let k = mm.s(1).replace('-', "_");
+            let lib_src = if !lib_path.is_empty() { normpath(&join(&d, dirname(&lib_path))) } else { src.clone() };
+            for nm in [pkg_name, lib_name] {
+                if !nm.is_empty() {
+                    let k = nm.replace('-', "_");
                     names.retain(|(n, _)| *n != k);
-                    names.push((k, val));
+                    names.push((k, lib_src.clone()));
                 }
             }
         }

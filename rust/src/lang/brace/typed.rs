@@ -179,7 +179,7 @@ pub fn typed(tk: &str, text: &str) -> Vec<(String, String)> {
         }
         "rust" => {
             let rs_typed = re!(
-                r"(?:\blet\s+(?:mut\s+)?|[(,]\s*(?:mut\s+)?)([a-z_]\w*)\s*:\s*&?(?:'\w+\s+)?(?:mut\s+)?((?:[a-z_]\w*::)*[A-Z]\w*|\[[^\]\n]*\]|(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|bool|char|str))(?![\w:])"
+                r"(?:\blet\s+(?:mut\s+)?|[(,|]\s*(?:mut\s+)?)([a-z_]\w*)\s*:\s*&?(?:'\w+\s+)?(?:mut\s+)?((?:[a-z_]\w*::)*[A-Z]\w*|\[[^\]\n]*\]|(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|bool|char|str))(?![\w:])"
             );
             let rs_new = re!(
                 r"\blet\s+(?:mut\s+)?([a-z_]\w*)\s*(?::[^=]+)?=\s*([A-Z]\w*)\s*(?:::\s*(?:new|default|with_\w+|from\w*|builder)\s*\(|\{)"
@@ -253,7 +253,7 @@ pub fn elements(tk: &str, text: &str) -> Vec<(String, String)> {
             .map(|m| (format!("{}[]", m.s(1)), m.s(2).to_string()))
             .collect();
     }
-    if !matches!(tk, "cpp" | "jvm" | "kotlin" | "js" | "swift") || (!text.contains('<') && !text.contains('[')) {
+    if !matches!(tk, "cpp" | "jvm" | "kotlin" | "js" | "swift" | "rust") || (!text.contains('<') && !text.contains('[')) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -264,6 +264,21 @@ pub fn elements(tk: &str, text: &str) -> Vec<(String, String)> {
         {
             if !NOT_CONTAINER.contains(&m.s(1)) {
                 hits.push((m.s(3).into(), m.s(1).into(), m.s(2).into()));
+            }
+        }
+    } else if tk == "rust" {
+        for m in re!(r"([a-z_]\w*)\s*:\s*&?(?:'\w+\s+)?(?:mut\s+)?((?:[a-z_]\w*::)*[A-Z]\w*)\s*<((?:[^<>;=]|<(?:[^<>]|<[^<>]*>)*>)*)>")
+            .find_iter(text)
+        {
+            let head = m.s(2).rsplit("::").next().unwrap_or(m.s(2));
+            if !matches!(head, "Result" | "Option" | "Box" | "Arc" | "Rc" | "Cow" | "Ref" | "RefMut" | "Mutex" | "RwLock") {
+                hits.push((m.s(1).into(), m.s(2).into(), m.s(3).into()));
+            }
+        }
+        for m in re!(r"([a-z_]\w*)\s*:\s*&?(?:'\w+\s+)?(?:mut\s+)?\[\s*&?(?:'\w+\s+)?(?:mut\s+)?((?:[a-z_]\w*::)*[A-Z]\w*)\s*\]").find_iter(text) {
+            let t = type_name(m.s(2));
+            if !t.is_empty() {
+                out.push((format!("{}[]", m.s(1)), t));
             }
         }
     } else {

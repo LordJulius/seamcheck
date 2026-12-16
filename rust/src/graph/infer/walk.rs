@@ -182,6 +182,11 @@ impl<'a> Types<'a> {
                     if chain[from..].iter().any(|s| s == "[]") && !dom {
                         return None; // an element of a library collection (`shapes[0]`): could be a project object
                     }
+                    if md.file.ends_with(".rs")
+                        && chain[from..].iter().any(|s| matches!(s.as_str(), "and_then()" | "map()" | "filter_map()" | "flat_map()"))
+                    {
+                        return None; // a closure/callback on an external Option/Iterator could produce a project object
+                    }
                 }
                 return if cur.is_none() { None } else { Some(ext()) };
             }
@@ -476,6 +481,9 @@ impl<'a> Types<'a> {
             held.clear(); // a file-named JS class's `this.context = Object.create(context)`: the import
         }
         if !held.is_empty() && !held.starts_with("group:") {
+            if held == "zustand:" && ends(&fm.file, JS_EXTS) {
+                return Some(Val::Inst(vec![fm.name.clone()], true));
+            }
             return self.held(fm, None, &held, depth + 1, None);
         }
         if fm.file.ends_with(".go") && !fm.package.is_empty() {
@@ -568,8 +576,12 @@ impl<'a> Types<'a> {
         if let Some((w, n)) = fm.imported.get(seg) {
             let (w, n) = (w.clone(), n.clone());
             if let Some((vm, vn)) = self.var_module(&w, &n, 0) {
-                // an imported module-level variable (`from flask import current_app`)
-                return self.held(vm, None, &vm.bound[&vn], depth + 1, None);
+                // an imported module-level variable (`from flask import current_app`, Zustand `export const useXStore = create(...)`)
+                let h = &vm.bound[&vn];
+                if h == "zustand:" && ends(&vm.file, JS_EXTS) {
+                    return Some(Val::Inst(vec![vm.name.clone()], true));
+                }
+                return self.held(vm, None, h, depth + 1, None);
             }
             let dm = self.defining_module(&w, &n, 0);
             if !dm.is_empty() && crate::model::is_py(&fm.file) {
@@ -674,6 +686,13 @@ impl<'a> Types<'a> {
         let exact = cur.exact();
         let mods: Vec<String> = cur.mods().to_vec();
         let mut seg = seg;
+        if seg == "getState()"
+            && ends(&md.file, JS_EXTS)
+            && matches!(cur, Val::Inst(..) | Val::Static(..))
+            && self.method(&mods, "getState", None).0.is_empty()
+        {
+            return Some(Val::Static(mods, exact)); // Zustand / Redux store.getState(): the store's state & actions
+        }
         if seg.starts_with("new ") && seg.ends_with("()") {
             seg = &seg[4..]; // `new express.Router()`: the member, constructed
         }

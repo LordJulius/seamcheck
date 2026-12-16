@@ -458,19 +458,20 @@ impl<'a> Types<'a> {
             }
             let Ok(bytes) = std::fs::read(self.p.root.join(rel)) else { continue };
             let text = String::from_utf8_lossy(&bytes).into_owned();
-            if let Some(pm) = re!(r#"(?ms)^\[package\][^\[]*?^name\s*=\s*"([^"]+)""#).search(&text) {
-                own.insert(pm.s(1).replace('-', "_"));
-            }
             let mut section = String::new();
             for line in text.lines() {
-                if let Some(hm) = re!(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$").match_start(line) {
+                if let Some(hm) = re!(r"^\s*\[\[?([^\]]+?)\]\]?\s*(?:#.*)?$").match_start(line) {
                     section = hm.s(1).trim().to_string();
                     if let Some(dm) = re!(r"^(?:workspace\.|target\.[^\]]+?\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)$").match_start(&section) {
                         got.insert(dm.s(1).replace('-', "_"));
                     }
                     continue;
                 }
-                if re!(r"^(?:workspace\.|target\.[^\]]+?\.)?(?:dev-|build-)?dependencies$").match_start(&section).is_some() {
+                if section == "package" || section == "lib" {
+                    if let Some(nm) = re!(r#"^\s*name\s*=\s*"([^"]+)""#).match_start(line) {
+                        own.insert(nm.s(1).replace('-', "_"));
+                    }
+                } else if re!(r"^(?:workspace\.|target\.[^\]]+?\.)?(?:dev-|build-)?dependencies$").match_start(&section).is_some() {
                     if let Some(km) = re!(r"^([A-Za-z0-9_-]+)\s*=").match_start(line) {
                         got.insert(km.s(1).replace('-', "_"));
                     }

@@ -211,8 +211,8 @@ pub fn rs_arms(body: &str, rbody: &str, first_line: usize) -> Vec<(String, usize
 }
 
 const ITER_ADAPTERS: &[&str] = &[
-    "iter()", "iter_mut()", "into_iter()", "drain()", "asSequence()", "asIterable()", "toList()", "toArray()",
-    "entries()", "values()", "lazy",
+    "iter()", "iter_mut()", "into_iter()", "drain()", "take()", "skip()", "rev()", "cloned()", "copied()", "filter()",
+    "flatten()", "asSequence()", "asIterable()", "toList()", "toArray()", "entries()", "values()", "lazy",
 ];
 
 fn loop_rx(tk: &str) -> Option<&'static crate::pyre::Rx> {

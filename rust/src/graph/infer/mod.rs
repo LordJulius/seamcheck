@@ -460,6 +460,14 @@ impl<'a> Types<'a> {
         if name.contains('.') && fm.file.ends_with(".rs") && self.rs_external().contains(&head) {
             return (vec![], false, false); // `walkdir::DirEntry`: that crate's, not the project's own DirEntry
         }
+        if !name.contains('.')
+            && fm.file.ends_with(".rs")
+            && fm.external.contains(&name)
+            && !fm.decls.contains(&name)
+            && !self.by_type.get(&name).is_some_and(|v| v.iter().any(|mn| self.m(mn).kind == "ext"))
+        {
+            return (vec![], false, false); // explicitly imported from an external crate (`use serde_json::Map`)
+        }
         if name.contains('.') {
             // `pkg.Type`, `Outer.Inner`, `ns.Type`
             let (q, last) = name.rsplit_once('.').unwrap();
@@ -633,6 +641,14 @@ impl<'a> Types<'a> {
                     .unwrap_or_default();
                 if own.len() == 1 && own[0] != mn {
                     return self.primary(own[0]);
+                }
+                if own.len() > 1 && !own.iter().any(|o| *o == mn) {
+                    // Foo.h + Foo.cpp both declare non-ext Foo with the same primary:
+                    // out-of-line Foo::bar() in FooExtra.cpp belongs to that same class.
+                    let prims: HashSet<String> = own.iter().map(|o| self.primary(o)).collect();
+                    if prims.len() == 1 {
+                        return prims.into_iter().next().unwrap();
+                    }
                 }
             }
             let stem = m.file.rsplit_once('.').map(|x| x.0).unwrap_or(&m.file);

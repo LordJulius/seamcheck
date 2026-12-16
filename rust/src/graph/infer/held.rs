@@ -539,6 +539,12 @@ impl<'a> Types<'a> {
             if !f.recv.is_empty() && md.file.ends_with(".go") {
                 return Some(vec![md.name.clone()]);
             }
+            if !f.recv.is_empty() && ends(&md.file, &[".kt", ".kts"]) {
+                let (mods, _, declared) = self.type_modules(md, &f.recv);
+                if declared && !mods.is_empty() {
+                    return Some(mods);
+                }
+            }
         }
         if !md.owner.is_empty() || matches!(md.kind.as_str(), "class" | "interface" | "ext") {
             return Some(vec![md.name.clone()]);

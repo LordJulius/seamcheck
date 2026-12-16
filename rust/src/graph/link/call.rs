@@ -242,7 +242,10 @@ impl<'a> Resolver<'a> {
                     let by_imp: Vec<&Func> = fm
                         .imported
                         .get(&c.name)
-                        .map(|(w, _)| exts.iter().copied().filter(|h| g.modules[&h.module].package == *w || h.module == *w).collect())
+                        .map(|(w, _)| {
+                            let pk = w.strip_prefix("pkg:").unwrap_or(w);
+                            exts.iter().copied().filter(|h| g.modules[&h.module].package == pk || h.module == *w).collect()
+                        })
                         .unwrap_or_default();
                     if by_imp.len() == 1 {
                         exts = by_imp;
@@ -703,6 +706,26 @@ impl<'a> Resolver<'a> {
             return nothing();
         }
         if targets.is_empty()
+            && !q.is_empty()
+            && is_js
+            && matches!(
+                c.name.as_str(),
+                "map" | "find" | "filter" | "some" | "every" | "forEach" | "flatMap" | "reduce" | "reduceRight"
+                    | "findIndex" | "findLast" | "findLastIndex"
+            )
+            && c.line > 0
+            && c.line <= md.raw.len()
+            && rxd(&format!(
+                r"\.{}\s*\(\s*(?:async\s+)?(?:function\b|(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>)",
+                esc(&c.name)
+            ))
+            .search(&md.raw[c.line - 1])
+            .is_some()
+        {
+            // `xs.map((x) => ...)` / `rows.find(r => ...)`: Array.prototype HOF with callback argument
+            return nothing();
+        }
+        if targets.is_empty()
             && q.is_empty()
             && (ends(&f.file, &[".c", ".h"])
                 || (ends(&f.file, CPP_EXTS)
@@ -992,6 +1015,20 @@ impl<'a> Resolver<'a> {
             let sub: Vec<&Func> = if eng.is_empty() { vec![] } else { cands.iter().copied().filter(|h| self.gd_extends(&h.module, &eng)).collect() };
             if sub.iter().map(|h| &h.module).collect::<HashSet<_>>().len() == 1 {
                 targets = vec![(sub[0], true)];
+            }
+        }
+        if targets.is_empty() && !q.is_empty() && ends(&f.file, &[".kt", ".kts"]) {
+            if let Some((w, _)) = fm_.and_then(|fm| fm.imported.get(&c.name)) {
+                // Kotlin: caller explicitly imported an extension function by name (`import org.foo.util.text`)
+                let pk = w.strip_prefix("pkg:").unwrap_or(w);
+                let by_imp: Vec<&Func> = cands
+                    .iter()
+                    .copied()
+                    .filter(|h| !h.recv.is_empty() && (g.modules[&h.module].package == pk || h.module == *w))
+                    .collect();
+                if by_imp.len() == 1 {
+                    targets = vec![(by_imp[0], true)];
+                }
             }
         }
         if !targets.is_empty() {

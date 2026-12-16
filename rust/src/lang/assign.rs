@@ -115,6 +115,34 @@ pub fn assignments(tk: &str, text: &str, o: Opts) -> Vec<(String, String)> {
             out.push((name, format!("expr:{}", chain(&ch))));
         }
     }
+    if tk == "rust" {
+        // `let Some(x) = expr else { ... }`, `if let Some(x) = expr`, `let Ok(x) = expr`:
+        // unwrap the Option/Result chain, and when it ends in `.and_then(fn_ref)` / `.map(fn_ref)`,
+        // follow the referenced function directly (`parse` -> `parse().unwrap()`, `Value::as_object_mut` -> ext).
+        for m in rx(21, r"\blet\s+(?:Some|Ok)\s*\(\s*(?:ref\s+)?(?:mut\s+)?([A-Za-z_]\w*)\s*\)\s*=(?!=)").find_iter(text) {
+            let name = m.s(1).to_string();
+            let rhs = take_chars(&text[m.end()..], 300);
+            let rhs_end = rhs
+                .find(|c| matches!(c, ';' | '{' | '\n'))
+                .unwrap_or(rhs.len());
+            let head = rhs[..rhs_end].trim();
+            let head = head.strip_suffix("else").map(|s| s.trim_end()).unwrap_or(head);
+            if let Some(fm) = rx(22, r"\.(?:and_then|map)\(\s*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\)\s*$").search(head) {
+                let mut fch: Vec<String> = fm.s(1).split("::").map(String::from).collect();
+                if let Some(last) = fch.last_mut() {
+                    last.push_str("()");
+                }
+                fch.push("unwrap()".into());
+                out.push((name, format!("expr:{}", chain(&fch))));
+                continue;
+            }
+            let mut ch = expression(text, m.end(), 40, o);
+            if !ch.is_empty() {
+                ch.push("unwrap()".into());
+                out.push((name, format!("expr:{}", chain(&ch))));
+            }
+        }
+    }
     if tk != "js" {
         return out;
     }
