@@ -267,3 +267,42 @@ fn wave3_java_kotlin_and_cpp_qt_json() {
     let cp = g.edges.get("cpp/cache.read").cloned().unwrap_or_default();
     assert!(cp.is_empty(), "QJsonObject[\"k\"].toString() must not guess CacheItem.toString: {cp:?}");
 }
+
+#[test]
+fn wave4_tuple_field_ext_closure_object_store_java_class_and_private_visibility() {
+    let (_d, g) = load(&[
+        ("Cargo.toml", "[package]\nname = \"w4\"\nversion = \"0.1.0\"\n\n[dependencies]\nserde_json = \"1\"\n"),
+        (
+            "src/lib.rs",
+            "use serde_json::Value;\npub struct Inner;\nimpl Inner { pub fn ping(&self) {} }\npub struct Wrap(pub Inner);\nimpl Wrap { pub fn go(&self) { self.0.ping(); } }\npub struct Palette;\nimpl Palette { pub fn get(&self, _k: &str) {} }\npub fn scan(now: &Value) {\n    let _ = now.get(\"devices\").and_then(|v| v.as_array()).and_then(|xs| xs.iter().find(|d| d.get(\"name\").is_some()));\n}\n",
+        ),
+        (
+            "js/a.ts",
+            "const store = {\n  get: (k: string) => { return localStorage.getItem(k); },\n};\nexport function readA() { return store.get(\"k\"); }\n",
+        ),
+        (
+            "js/b.ts",
+            "const store = {\n  get: (k: string) => { return sessionStorage.getItem(k); },\n};\nexport function readB() { return store.get(\"k\"); }\n",
+        ),
+        (
+            "java/Reflect.java",
+            "package demo;\npublic class Reflect {\n  public static void getDeclaredField(String s) {}\n  public static void go() { Reflect.class.getDeclaredField(\"x\"); }\n}\n",
+        ),
+        ("kt/Other.kt", "package other\nclass Priv { private fun num(k: String): Double = 0.0 }\nclass HasContains { fun contains(s: String): Boolean = true }\n"),
+        ("kt/Schema.kt", "package viz\ntypealias ParamValues = Map<String, Any>\nfun ParamValues.num(k: String): Double = 0.0\n"),
+        (
+            "kt/View.kt",
+            "package viz\nfun render(parts: List<String?>, q: String): Boolean {\n  val (values, _) = rememberParams()\n  values.num(\"a\")\n  return parts.any { it.orEmpty().lowercase().contains(q) }\n}\n",
+        ),
+    ]);
+    let wrap_es = g.edges.get("src/lib.Wrap.go").cloned().unwrap_or_default();
+    assert_eq!(wrap_es, vec![("src/lib.Inner.ping".to_string(), 5, true)], "Rust self.0.ping() must resolve exact through tuple struct field 0: {wrap_es:?}");
+    let scan_es = g.edges.get("src/lib.scan").cloned().unwrap_or_default();
+    assert!(!scan_es.iter().any(|(t, _, _)| t.ends_with(".get")), "Rust Value.as_array().iter().find(|d| d.get(...)) must stay external: {scan_es:?}");
+    let js_a = g.edges.get("js/a.readA").cloned().unwrap_or_default();
+    assert_eq!(js_a, vec![("js/a.get".to_string(), 4, true)], "top-level object literal store.get() must resolve exact to own file: {js_a:?}");
+    let j_ref = g.edges.get("java/Reflect.go").cloned().unwrap_or_default();
+    assert!(j_ref.is_empty(), "Reflect.class.getDeclaredField() must stay external: {j_ref:?}");
+    let kt_v = g.edges.get("kt/View.render").cloned().unwrap_or_default();
+    assert_eq!(kt_v, vec![("kt/Schema.num".to_string(), 4, true)], "Kotlin private fun in other file must be excluded and it.orEmpty().lowercase().contains() must stay external: {kt_v:?}");
+}

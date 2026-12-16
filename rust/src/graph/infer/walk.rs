@@ -12,6 +12,7 @@ const DOM_PROPS: &[&str] = &["classList", "style", "dataset"];
 const DOM_QUERIES: &[&str] = &[
     "getElementsByTagName()", "getElementsByClassName()", "querySelectorAll()", "querySelector()", "getElementById()",
     "children", "childNodes", "closest()", "parentElement", "parentNode",
+    "locator()", "getByRole()", "getByText()", "getByTestId()", "getByLabel()",
 ];
 const ELEMENT_ACCESS: &[&str] = &[
     "[]", "at()", "first()", "last()", "value()", "get()", "front()", "back()", "constFirst()", "constLast()",
@@ -21,6 +22,10 @@ const SWIFT_SEQ_OPS: &[&str] = &[
     "map()", "filter()", "compactMap()", "flatMap()", "sorted()", "reversed()", "enumerated()", "joined()", "split()",
     "dropFirst()", "dropLast()", "prefix()", "suffix()", "lowercased()", "uppercased()", "trimmingCharacters()",
     "components()", "replacingOccurrences()",
+];
+const KT_STR_OPS: &[&str] = &[
+    "orEmpty()", "lowercase()", "uppercase()", "trim()", "substringBefore()", "substringAfter()", "joinToString()",
+    "ifBlank()", "ifEmpty()",
 ];
 const JS_BUILTINS: &[&str] = &[
     "Buffer", "URL", "URLSearchParams", "Promise", "Math", "JSON", "Object", "Array", "Date", "RegExp", "Map", "Set",
@@ -185,6 +190,18 @@ impl<'a> Types<'a> {
             }
             if cur.is_none() && seg == "getClass()" && ends(&md.file, &[".java", ".kt", ".kts"]) {
                 cur = Some(ext()); // `x.getClass()` on any Java/Kotlin object or primitive array -> `java.lang.Class<?>`
+                continue;
+            }
+            if cur.is_none() && seg == "class" && md.file.ends_with(".java") {
+                cur = Some(ext()); // `boolean.class.getComponentType()`, `Foo.class.getDeclaredField(...)`
+                continue;
+            }
+            if cur.is_none()
+                && KT_STR_OPS.contains(&seg)
+                && ends(&md.file, &[".kt", ".kts"])
+                && !self.g.by_name.get(&seg[..seg.len() - 2]).is_some_and(|v| v.iter().any(|id| self.fx(id).is_some_and(|g| ends(&g.file, &[".kt", ".kts"]))))
+            {
+                cur = Some(ext()); // `it.orEmpty().lowercase()`: Kotlin stdlib String-returning chain op
                 continue;
             }
             if cur.is_none()
@@ -747,6 +764,9 @@ impl<'a> Types<'a> {
             && self.method(&mods, "getClass", None).0.is_empty()
         {
             return Some(ext()); // `Object.getClass()` -> `java.lang.Class<?>`
+        }
+        if seg == "class" && md.file.ends_with(".java") {
+            return Some(ext()); // `Foo.class` -> `java.lang.Class<Foo>`
         }
         if seg == "entries"
             && ends(&md.file, &[".kt", ".kts"])

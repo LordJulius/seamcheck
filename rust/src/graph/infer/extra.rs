@@ -1033,8 +1033,8 @@ impl<'a> Types<'a> {
                         }
                     }
                     shift = 1; // (C#: `this T x` is the first parameter)
-                    if hits.is_empty() && (js || md.file.ends_with(".cs")) {
-                        return done(Some(ext())); // `http.createServer((req, res) => ...)`
+                    if hits.is_empty() && (js || ends(&md.file, &[".cs", ".rs"])) {
+                        return done(Some(ext())); // `http.createServer((req, res) => ...)`, `json.as_array()?.iter().find(|d| ...)`
                     }
                 }
                 Val::Static(mods, _) => {

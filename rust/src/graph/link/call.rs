@@ -974,6 +974,30 @@ impl<'a> Resolver<'a> {
                 !h.recv.is_empty() || !hm.owner.is_empty() || !hm.kind.is_empty()
             });
         }
+        if ends(&f.file, &[".kt", ".kts", ".java", ".swift"]) {
+            // In Kotlin, Java, and Swift, `private` / `fileprivate` declarations in another file are never directly callable.
+            let priv_pat = rxd(&format!(r"\b(?:private|fileprivate)\b[^{{]*\b{}\b", esc(&c.name)));
+            cands.retain(|h| {
+                if h.file == f.file {
+                    return true;
+                }
+                let head = h.code.lines().next().unwrap_or("");
+                !priv_pat.search(head).is_some()
+            });
+        } else if f.file.ends_with(".cs") {
+            // In C#, `private` declarations in another file are only reachable inside the same partial class.
+            let priv_pat = rxd(&format!(r"\bprivate\b[^{{]*\b{}\b", esc(&c.name)));
+            cands.retain(|h| {
+                if h.file == f.file {
+                    return true;
+                }
+                let head = h.code.lines().next().unwrap_or("");
+                if priv_pat.search(head).is_none() {
+                    return true;
+                }
+                !md.decls.is_empty() && g.modules[&h.module].decls == md.decls
+            });
+        }
         if in_test && js_file {
             // a JS test file no module imports keeps its own functions (`on()` of one test's
             // mock socket): another file can't be handed them

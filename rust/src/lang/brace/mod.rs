@@ -846,7 +846,12 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                             let mut om = p.new_sub(&sub, Vec::new());
                             om.kind = "interface".into();
                             let inner = sl(code, o_ + 1, e as usize);
+                            let mut block_methods = 0usize;
+                            let mut non_methods = 0usize;
                             for part in split_top(inner, ',') {
+                                if part.trim().is_empty() {
+                                    continue;
+                                }
                                 if let Some(km) = re!(r"\s*([A-Za-z_$][\w$]*)\s*:\s*\(*\s*(?:async\s+)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>\s*")
                                     .match_start(&part)
                                 {
@@ -854,7 +859,15 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                                     if !ch.is_empty() {
                                         om.methods.push(km.s(1).to_string());
                                         om.bound.insert(format!("{}()", km.s(1)), format!("expr:{}", join(&ch)));
+                                    } else if part[km.end()..].trim_start().starts_with('{') {
+                                        block_methods += 1;
+                                    } else {
+                                        non_methods += 1;
                                     }
+                                } else if re!(r"\s*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^()]*\)\s*(?::[^{]*)?\{").match_start(&part).is_some() {
+                                    block_methods += 1;
+                                } else {
+                                    non_methods += 1;
                                 }
                             }
                             if !om.methods.is_empty() || strip(inner).is_empty() {
@@ -862,6 +875,15 @@ pub fn parse(rel: &str, text: &str) -> Vec<Module> {
                                 add(
                                     fields.entry(hname.clone()).or_default().entry(m.s(1).to_string()).or_default(),
                                     format!("\0mod:{sub}"),
+                                );
+                                continue;
+                            }
+                            if block_methods > 0 && non_methods == 0 && !inner.contains("...") && !m.s(0).contains(':') {
+                                // Pure untyped method-bag literal (`const store = { get: (k) => { ... }, set: (k, v) => { ... } }`):
+                                // methods are defined on the file module (never override an explicit `: Type` annotation)
+                                add(
+                                    fields.entry(hname.clone()).or_default().entry(m.s(1).to_string()).or_default(),
+                                    format!("\0mod:{file_name}"),
                                 );
                                 continue;
                             }

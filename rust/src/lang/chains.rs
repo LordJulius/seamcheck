@@ -349,7 +349,20 @@ pub fn receiver(code: &str, pos: usize, max_segs: usize, o: Opts) -> Vec<String>
         } else if ident(ch) {
             let s = ident_back(c, i);
             let name = &code[s..i];
-            if name.is_empty() || name.as_bytes()[0].is_ascii_digit() {
+            if name.is_empty() {
+                return Vec::new();
+            }
+            if name.as_bytes()[0].is_ascii_digit() {
+                // Rust / Swift tuple field (`self.0.send()`, `pair.1.foo()`), not a float literal (`1.0`)
+                if name.bytes().all(|b| b.is_ascii_digit())
+                    && s > 0
+                    && c[s - 1] == b'.'
+                    && !(s >= 2 && c[s - 2].is_ascii_digit())
+                {
+                    segs.push(name.to_string());
+                    i = s;
+                    continue;
+                }
                 return Vec::new();
             }
             if ["await", "return", "new", "throw", "yield", "in", "of", "case", "else", "do"].contains(&name) {
@@ -700,8 +713,8 @@ pub fn elem_type(text: &str) -> String {
     let mut t = text.trim().to_string();
     for _ in 0..4 {
         t = rx(19, r"^(?:&\s*(?:'\w+\s+)?(?:mut\s+)?|impl\s+|dyn\s+|const\s+|readonly\s+)").sub("", &t).trim().to_string();
-        let Some(m) = rx(20, r"(?s)^(?:Box|Rc|Arc|Option|Optional)\s*<(.*)>\s*[?]?$").match_start(&t) else { break };
-        t = m.s(1).trim().to_string();
+        let Some(m) = rx(20, r"(?s)^(?:Box|Rc|Arc|Option|Optional|Result)\s*<(.*)>\s*[?]?$").match_start(&t) else { break };
+        t = first_arg(m.s(1)).trim().to_string();
     }
     let t = t.trim_end_matches(['?', '!']).trim();
     if let Some(m) = rx(21, r"^(?:\[\d*\]|map\[[^\]]+\])\s*\*?(.+)$").match_start(t) {
